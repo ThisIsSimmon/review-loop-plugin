@@ -200,6 +200,19 @@ function regex(requirement, message$1) {
     }
   };
 }
+function transform(operation) {
+  return {
+    kind: "transformation",
+    type: "transform",
+    reference: transform,
+    async: false,
+    operation,
+    "~run"(dataset) {
+      dataset.value = this.operation(dataset.value);
+      return dataset;
+    }
+  };
+}
 function getFallback(schema, dataset, config$1) {
   return typeof schema.fallback === "function" ? schema.fallback(dataset, config$1) : schema.fallback;
 }
@@ -666,6 +679,28 @@ function string(message$1) {
     }
   });
 }
+function unknown() {
+  return _standardSchema({
+    kind: "schema",
+    type: "unknown",
+    reference: unknown,
+    expects: "unknown",
+    async: false,
+    "~run"(dataset) {
+      dataset.typed = true;
+      return dataset;
+    }
+  });
+}
+function omit(schema, keys) {
+  const entries$1 = { ...schema.entries };
+  for (const key of keys)
+    delete entries$1[key];
+  return _standardSchema({
+    ...schema,
+    entries: entries$1
+  });
+}
 function partial(schema, keys) {
   const entries$1 = {};
   for (const key in schema.entries)
@@ -702,10 +737,6 @@ function safeParse(schema, input, config$1) {
     issues: dataset.issues
   };
 }
-
-// src/lib/state.ts
-import { readdir } from "fs/promises";
-import { isAbsolute, join as join3 } from "path";
 
 // src/lib/config.ts
 import { join } from "path";
@@ -807,6 +838,7 @@ var runMain = async (main) => {
 
 // src/lib/config.ts
 var PROJECT_CONFIG_PATH = ".claude/review-loop.json";
+var REVIEWER_IDS = ["codex", "agy"];
 var REASONING_EFFORTS = [
   "none",
   "minimal",
@@ -815,6 +847,7 @@ var REASONING_EFFORTS = [
   "high",
   "xhigh"
 ];
+var AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 var DEFAULT_CONVENTION_FILES = [
   "AGENTS.md",
   "CLAUDE.md",
@@ -822,9 +855,19 @@ var DEFAULT_CONVENTION_FILES = [
 ];
 var RepoRelativePathSchema = pipe(string(), minLength(1), check((path) => !path.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(path) && !path.split(/[\\/]/).includes(".."), "\u30EA\u30DD\u30B8\u30C8\u30EA\u30EB\u30FC\u30C8\u304B\u3089\u306E\u76F8\u5BFE\u30D1\u30B9\u3067\u3001.. \u3092\u542B\u307E\u306A\u3044\u5F62\u306B\u3057\u3066\u304F\u3060\u3055\u3044"));
 var NonEmptyStringSchema = pipe(string(), minLength(1));
-var ReviewLoopConfigSchema = object({
+var CodexConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
-  reasoningEffort: nullable(picklist(REASONING_EFFORTS)),
+  reasoningEffort: nullable(picklist(REASONING_EFFORTS))
+});
+var AgyConfigSchema = strictObject({
+  model: nullable(NonEmptyStringSchema),
+  effort: nullable(picklist(AGY_EFFORTS))
+});
+var ReviewersSchema = pipe(array(picklist(REVIEWER_IDS)), minLength(1, "\u30EC\u30D3\u30E5\u30A2\u30FC\u3092 1 \u3064\u4EE5\u4E0A\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044"), check((ids) => new Set(ids).size === ids.length, "\u540C\u3058\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059"));
+var ReviewLoopConfigSchema = object({
+  reviewers: ReviewersSchema,
+  codex: CodexConfigSchema,
+  agy: AgyConfigSchema,
   maxRounds: pipe(number(), integer(), minValue(1)),
   autoCommit: boolean(),
   timeoutMinutes: pipe(number(), integer(), minValue(1)),
@@ -835,8 +878,9 @@ var ReviewLoopConfigSchema = object({
   checkPushAfterCommit: boolean()
 });
 var DEFAULT_CONFIG2 = {
-  model: null,
-  reasoningEffort: null,
+  reviewers: ["codex"],
+  codex: { model: null, reasoningEffort: null },
+  agy: { model: null, effort: null },
   maxRounds: 5,
   autoCommit: false,
   timeoutMinutes: 30,
@@ -848,24 +892,65 @@ var DEFAULT_CONFIG2 = {
 };
 var ProjectConfigFileSchema = strictObject({
   $schema: optional(string()),
-  ...partial(ReviewLoopConfigSchema).entries
+  model: optional(CodexConfigSchema.entries.model),
+  reasoningEffort: optional(CodexConfigSchema.entries.reasoningEffort),
+  reviewers: optional(ReviewersSchema),
+  codex: optional(partial(CodexConfigSchema)),
+  agy: optional(partial(AgyConfigSchema)),
+  ...partial(omit(ReviewLoopConfigSchema, ["reviewers", "codex", "agy"])).entries
 });
+var definedEntries = (value) => Object.fromEntries(Object.entries(value ?? {}).filter(([, item]) => item !== undefined));
 var applyConfigOverrides = (fileConfig, overrides) => {
   const parsedFile = safeParse(ProjectConfigFileSchema, fileConfig);
   if (!parsedFile.success || Array.isArray(fileConfig)) {
     throw new Error(`${PROJECT_CONFIG_PATH} \u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059: ${parsedFile.success ? "JSON \u306E\u30AA\u30D6\u30B8\u30A7\u30AF\u30C8\u306B\u3057\u3066\u304F\u3060\u3055\u3044" : formatIssues(parsedFile.issues)}`);
   }
-  const { $schema: _, ...fromFile } = parsedFile.output;
-  const defined = Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined));
+  const {
+    $schema: _,
+    model,
+    reasoningEffort,
+    codex: fileCodex,
+    agy: fileAgy,
+    ...fromFile
+  } = parsedFile.output;
+  if (model !== undefined && fileCodex?.model !== undefined || reasoningEffort !== undefined && fileCodex?.reasoningEffort !== undefined) {
+    throw new Error(`${PROJECT_CONFIG_PATH} \u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059: \u30C8\u30C3\u30D7\u30EC\u30D9\u30EB\u306E model / reasoningEffort \u306F codex.model / codex.reasoningEffort \u306E\u53E4\u3044\u66F8\u304D\u65B9\u3067\u3059\u3002\u3069\u3061\u3089\u304B\u4E00\u65B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044`);
+  }
+  const { codex: overrideCodex, agy: overrideAgy, ...rest } = overrides;
   const result = safeParse(ReviewLoopConfigSchema, {
     ...DEFAULT_CONFIG2,
     ...fromFile,
-    ...defined
+    ...definedEntries(rest),
+    codex: {
+      ...DEFAULT_CONFIG2.codex,
+      ...definedEntries({ model, reasoningEffort }),
+      ...definedEntries(fileCodex),
+      ...definedEntries(overrideCodex)
+    },
+    agy: {
+      ...DEFAULT_CONFIG2.agy,
+      ...definedEntries(fileAgy),
+      ...definedEntries(overrideAgy)
+    }
   });
   if (!result.success) {
     throw new Error(`review-loop \u306E\u8A2D\u5B9A\u304C\u4E0D\u6B63\u3067\u3059: ${formatIssues(result.issues)}`);
   }
   return result.output;
+};
+var migrateStoredConfig = (raw) => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return raw;
+  const record = raw;
+  if ("reviewers" in record || "codex" in record)
+    return raw;
+  const { model = null, reasoningEffort = null, ...rest } = record;
+  return {
+    ...rest,
+    reviewers: DEFAULT_CONFIG2.reviewers,
+    codex: { model, reasoningEffort },
+    agy: DEFAULT_CONFIG2.agy
+  };
 };
 var loadConfig = async (repoRoot, overrides = {}) => {
   const text = await readTextIfExists(join(repoRoot, PROJECT_CONFIG_PATH));
@@ -889,11 +974,25 @@ var resolveConventionFiles = async (config, exists) => {
   }
   return found;
 };
+var REVIEWER_LABELS = {
+  codex: "Codex",
+  agy: "agy"
+};
+var reviewerSettings = (config, id) => id === "codex" ? { model: config.codex.model, effort: config.codex.reasoningEffort } : { model: config.agy.model, effort: config.agy.effort };
+var describeReviewerConfig = (config, id) => {
+  const { model, effort } = reviewerSettings(config, id);
+  return `${REVIEWER_LABELS[id]}\uFF08\u30E2\u30C7\u30EB ${model ?? "\u65E2\u5B9A"} / effort ${effort ?? "\u65E2\u5B9A"}\uFF09`;
+};
 var describeConfig = (config) => [
-  `- \u8A2D\u5B9A: \u30E2\u30C7\u30EB ${config.model ?? "Codex \u65E2\u5B9A"} / effort ${config.reasoningEffort ?? "Codex \u65E2\u5B9A"} / \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
+  `- \u30EC\u30D3\u30E5\u30A2\u30FC: ${config.reviewers.map((id) => describeReviewerConfig(config, id)).join("\u3001")}`,
+  `- \u8A2D\u5B9A: \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
   `- lint: ${config.lintCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"} / \u30C6\u30B9\u30C8: ${config.testCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"}`,
   `- \u7BC4\u56F2\u5916\u306E\u8A18\u9332\u5148: ${config.outOfScopeFile}`
 ];
+
+// src/lib/state.ts
+import { readdir } from "fs/promises";
+import { isAbsolute, join as join3 } from "path";
 
 // src/lib/git.ts
 import { mkdtemp, rm } from "fs/promises";
@@ -1047,7 +1146,7 @@ var RUN_PHASES = [
 ];
 var PHASE_LABELS = {
   implementing: "\u5B9F\u88C5\u4E2D",
-  reviewing: "Codex \u306E\u30EC\u30D3\u30E5\u30FC\u5F85\u3061",
+  reviewing: "\u30EC\u30D3\u30E5\u30FC\u5F85\u3061",
   triaging: "\u6240\u898B\u306E\u7CBE\u67FB\u5F85\u3061",
   fixing: "\u6307\u6458\u3078\u306E\u5BFE\u5FDC\u4E2D",
   ready_to_finish: "\u30B3\u30DF\u30C3\u30C8\u306E\u6E96\u5099\u5F85\u3061",
@@ -1071,7 +1170,18 @@ var TERMINAL_PHASES = new Set([
 var RUN_ID_PATTERN = /^\d{4}-\d{2}-\d{2}\.\d{6}$/;
 var OBJECT_NAME_PATTERN = /^[0-9a-f]{40}$/;
 var ObjectNameSchema = pipe(string(), regex(OBJECT_NAME_PATTERN));
-var RunStateSchema = object({
+var migrateStoredState = (raw) => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return raw;
+  const { reviewPid, ...record } = raw;
+  return {
+    ...record,
+    reviewPids: "reviewPids" in record ? record.reviewPids : typeof reviewPid === "number" ? { codex: reviewPid } : {},
+    config: migrateStoredConfig(record.config)
+  };
+};
+var PidSchema = pipe(number(), integer(), minValue(1));
+var RunStateObjectSchema = object({
   runId: pipe(string(), regex(RUN_ID_PATTERN)),
   task: string(),
   startedAt: pipe(string(), isoTimestamp()),
@@ -1083,10 +1193,11 @@ var RunStateSchema = object({
   config: ReviewLoopConfigSchema,
   paused: boolean(),
   sessionId: nullable(string()),
-  reviewPid: nullable(pipe(number(), integer(), minValue(1))),
+  reviewPids: record(picklist(REVIEWER_IDS), PidSchema),
   commitSha: nullable(ObjectNameSchema),
   lastError: nullable(string())
 });
+var RunStateSchema = pipe(unknown(), transform(migrateStoredState), RunStateObjectSchema);
 var workspaceFor = (root) => ({
   root,
   workDir: join3(root, WORK_DIR_RELATIVE)
@@ -1181,14 +1292,25 @@ var resolveRunState = async (runId, workDir) => {
   }
   throw new Error(`\u9032\u884C\u4E2D\u306E Run \u304C\u8907\u6570\u3042\u308A\u307E\u3059\uFF08${active.map((state) => state.runId).join(", ")}\uFF09\u3002--run <run-id> \u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044`);
 };
-var parseReasoningEffort = (value) => {
+var parsePicklistFlag = (options, value, flag) => {
   if (value === undefined)
     return;
-  const result = safeParse(picklist(REASONING_EFFORTS), value);
-  if (!result.success) {
-    throw new Error(`--effort \u306F ${REASONING_EFFORTS.join(" | ")} \u306E\u3044\u305A\u308C\u304B\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044: ${value}`);
+  if (!options.includes(value)) {
+    throw new Error(`${flag} \u306F ${options.join(" | ")} \u306E\u3044\u305A\u308C\u304B\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044: ${value}`);
   }
-  return result.output;
+  return value;
+};
+var parseReasoningEffort = (value, flag = "--effort") => parsePicklistFlag(REASONING_EFFORTS, value, flag);
+var parseAgyEffort = (value, flag = "--agy-effort") => parsePicklistFlag(AGY_EFFORTS, value, flag);
+var parseReviewerList = (value, flag = "--reviewers") => {
+  if (value === undefined)
+    return;
+  return value.split(",").map((item) => item.trim()).filter((item) => item !== "").map((item) => {
+    const id = parsePicklistFlag(REVIEWER_IDS, item, flag);
+    if (id === undefined)
+      throw new Error(`${flag} \u304C\u7A7A\u3067\u3059`);
+    return id;
+  });
 };
 var resolveWorkspace = async (cwd = process.cwd()) => {
   const root = await findRepoRoot(cwd);
@@ -1214,7 +1336,7 @@ var EVIDENCE_LABELS = {
   inferred: "\u63A8\u6E2C"
 };
 var LineNumberSchema = pipe(number(), integer(), minValue(0));
-var CodexFindingSchema = object({
+var ReviewerFindingSchema = object({
   severity: picklist(FINDING_SEVERITIES),
   scope: picklist(FINDING_SCOPES),
   title: pipe(string(), minLength(1)),
@@ -1225,17 +1347,38 @@ var CodexFindingSchema = object({
   recommendation: string(),
   evidence: picklist(EVIDENCE_KINDS)
 });
-var CodexReviewOutputSchema = object({
+var ReviewerOutputSchema = object({
   verdict: picklist(REVIEW_VERDICTS),
   summary: string(),
-  findings: array(CodexFindingSchema),
+  findings: array(ReviewerFindingSchema),
   tests_run: array(string()),
   unverified: array(string())
+});
+var ReviewerRunSchema = object({
+  reviewer: picklist(REVIEWER_IDS),
+  tree: ObjectNameSchema,
+  previousTree: nullable(ObjectNameSchema),
+  model: nullable(string()),
+  effort: nullable(string()),
+  reviewedAt: pipe(string(), isoTimestamp()),
+  elapsedSeconds: pipe(number(), minValue(0)),
+  output: ReviewerOutputSchema
 });
 var FINDING_ID_PATTERN = /^R\d+-\d+$/;
 var ReviewFindingSchema = object({
   id: pipe(string(), regex(FINDING_ID_PATTERN)),
-  ...CodexFindingSchema.entries
+  reviewer: optional(picklist(REVIEWER_IDS), "codex"),
+  ...ReviewerFindingSchema.entries
+});
+var ReviewerSummarySchema = object({
+  reviewer: picklist(REVIEWER_IDS),
+  model: nullable(string()),
+  effort: nullable(string()),
+  verdict: picklist(REVIEW_VERDICTS),
+  summary: string(),
+  testsRun: array(string()),
+  unverified: array(string()),
+  findingCount: pipe(number(), integer(), minValue(0))
 });
 var ReviewResultSchema = object({
   runId: string(),
@@ -1243,47 +1386,72 @@ var ReviewResultSchema = object({
   tree: ObjectNameSchema,
   previousTree: nullable(ObjectNameSchema),
   reviewedAt: pipe(string(), isoTimestamp()),
-  model: nullable(string()),
-  reasoningEffort: nullable(string()),
   verdict: picklist(REVIEW_VERDICTS),
-  summary: string(),
   findings: array(ReviewFindingSchema),
-  testsRun: array(string()),
-  unverified: array(string())
+  reviews: optional(array(ReviewerSummarySchema), [])
 });
 var buildFindingId = (round, index) => `R${round}-${index}`;
-var normalizeReviewResult = (output, meta) => ({
-  ...meta,
-  verdict: output.verdict,
-  summary: output.summary,
-  findings: output.findings.map((finding, index) => ({
-    id: buildFindingId(meta.round, index + 1),
+var mergeReviewerRuns = (runs, meta) => {
+  const findings = runs.flatMap((run) => run.output.findings.map((finding) => ({
+    reviewer: run.reviewer,
     ...finding
-  })),
-  testsRun: output.tests_run,
-  unverified: output.unverified
-});
+  })));
+  return {
+    ...meta,
+    verdict: runs.some((run) => run.output.verdict === "needs_attention") ? "needs_attention" : "approve",
+    findings: findings.map((finding, index) => ({
+      id: buildFindingId(meta.round, index + 1),
+      ...finding
+    })),
+    reviews: runs.map((run) => ({
+      reviewer: run.reviewer,
+      model: run.model,
+      effort: run.effort,
+      verdict: run.output.verdict,
+      summary: run.output.summary,
+      testsRun: run.output.tests_run,
+      unverified: run.output.unverified,
+      findingCount: run.output.findings.length
+    }))
+  };
+};
+var SAME_PLACE_LINE_DISTANCE = 2;
+var isSamePlace = (a, b) => a.line_start > 0 && b.line_start > 0 && Math.abs(a.line_start - b.line_start) <= SAME_PLACE_LINE_DISTANCE && a.line_start <= Math.max(b.line_start, b.line_end) && b.line_start <= Math.max(a.line_start, a.line_end);
+var findOverlappingFindings = (finding, findings) => findings.filter((other) => other.reviewer !== finding.reviewer && other.file === finding.file && isSamePlace(finding, other));
 var countBySeverity = (findings) => ({
   critical: findings.filter((finding) => finding.severity === "critical").length,
   important: findings.filter((finding) => finding.severity === "important").length,
   minor: findings.filter((finding) => finding.severity === "minor").length
 });
 var listOrNone = (items) => items.length === 0 ? ["- \u306A\u3057"] : items.map((item) => `- ${item}`);
+var reviewerLabel = (id) => REVIEWER_LABELS[id];
 var renderReviewResult = (result) => {
   const counts = countBySeverity(result.findings);
+  const multiple = result.reviews.length > 1;
   const lines = [
-    `## Codex \u30EC\u30D3\u30E5\u30FC\u7D50\u679C\uFF08Run ${result.runId} / \u30E9\u30A6\u30F3\u30C9 ${result.round}\uFF09`,
-    `- \u5224\u5B9A: ${result.verdict}\uFF08\u6240\u898B ${result.findings.length} \u4EF6: critical ${counts.critical} / important ${counts.important} / minor ${counts.minor}\uFF09`,
-    `- \u30E2\u30C7\u30EB: ${result.model ?? "Codex \u65E2\u5B9A"} / effort: ${result.reasoningEffort ?? "Codex \u65E2\u5B9A"}`,
-    `- \u8981\u7D04: ${result.summary}`
+    `## \u30EC\u30D3\u30E5\u30FC\u7D50\u679C\uFF08Run ${result.runId} / \u30E9\u30A6\u30F3\u30C9 ${result.round}\uFF09`,
+    `- \u5224\u5B9A: ${result.verdict}\uFF08\u6240\u898B ${result.findings.length} \u4EF6: critical ${counts.critical} / important ${counts.important} / minor ${counts.minor}\uFF09`
   ];
+  for (const review of result.reviews) {
+    lines.push(`- ${reviewerLabel(review.reviewer)}: ${review.verdict}\uFF08\u6240\u898B ${review.findingCount} \u4EF6 / \u30E2\u30C7\u30EB ${review.model ?? "\u65E2\u5B9A"} / effort ${review.effort ?? "\u65E2\u5B9A"}\uFF09`, `  - \u8981\u7D04: ${review.summary}`);
+  }
   if (result.findings.length > 0) {
     lines.push("", "### \u6240\u898B");
+    if (multiple) {
+      lines.push("", "\u8907\u6570\u306E\u30EC\u30D3\u30E5\u30A2\u30FC\u306E\u6240\u898B\u3092 1 \u3064\u306E\u4E00\u89A7\u306B\u3057\u3066\u3044\u308B\u3002\u300C\u540C\u3058\u7B87\u6240\u300D\u306F\u5225\u306E\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u540C\u3058\u30D5\u30A1\u30A4\u30EB\u306E\u307B\u307C\u540C\u3058\u884C\u306B\u51FA\u3057\u305F\u6240\u898B\u3067\u3001\u540C\u3058\u554F\u984C\u304B\u3069\u3046\u304B\u306F\u73FE\u7269\u3067\u5224\u65AD\u3059\u308B\uFF08\u540C\u3058\u554F\u984C\u306A\u3089\u540C\u3058\u5224\u5B9A\u306B\u3057\u3001\u30E1\u30E2\u306B\u76F8\u624B\u306E ID \u3092\u66F8\u304F\uFF09\u3002");
+    }
     for (const finding of result.findings) {
-      lines.push("", `#### ${finding.id} [${finding.severity}] ${finding.title}`, `- \u5BFE\u8C61: ${finding.file}:${finding.line_start}-${finding.line_end}\uFF08${SCOPE_LABELS[finding.scope]}\uFF09`, `- \u5185\u5BB9: ${finding.body}`, `- \u63A8\u5968: ${finding.recommendation || "\u306A\u3057"}`, `- \u6839\u62E0\u306E\u51FA\u6240: ${EVIDENCE_LABELS[finding.evidence]}`);
+      const overlapping = findOverlappingFindings(finding, result.findings);
+      lines.push("", `#### ${finding.id} [${finding.severity}] ${finding.title}${multiple ? `\uFF08${reviewerLabel(finding.reviewer)}\uFF09` : ""}`, `- \u5BFE\u8C61: ${finding.file}:${finding.line_start}-${finding.line_end}\uFF08${SCOPE_LABELS[finding.scope]}\uFF09`, `- \u5185\u5BB9: ${finding.body}`, `- \u63A8\u5968: ${finding.recommendation || "\u306A\u3057"}`, `- \u6839\u62E0\u306E\u51FA\u6240: ${EVIDENCE_LABELS[finding.evidence]}`);
+      if (overlapping.length > 0) {
+        lines.push(`- \u540C\u3058\u7B87\u6240: ${overlapping.map((other) => `${other.id}\uFF08${reviewerLabel(other.reviewer)}\uFF09`).join("\u3001")}`);
+      }
     }
   }
-  lines.push("", "### Codex \u304C\u5B9F\u884C\u3057\u305F\u30C6\u30B9\u30C8", ...listOrNone(result.testsRun), "", "### Codex \u304C\u78BA\u8A8D\u3067\u304D\u306A\u304B\u3063\u305F\u3053\u3068", ...listOrNone(result.unverified));
+  for (const review of result.reviews) {
+    const label = reviewerLabel(review.reviewer);
+    lines.push("", `### ${label} \u304C\u5B9F\u884C\u3057\u305F\u30C6\u30B9\u30C8`, ...listOrNone(review.testsRun), "", `### ${label} \u304C\u78BA\u8A8D\u3067\u304D\u306A\u304B\u3063\u305F\u3053\u3068`, ...listOrNone(review.unverified));
+  }
   return lines.join(`
 `);
 };
@@ -1361,7 +1529,7 @@ var OUT_OF_SCOPE_TEMPLATE = `# \u7BC4\u56F2\u5916\u306E\u554F\u984C\u306E\u8A18\
 
 - 1 \u4EF6\u3092 1 \u884C\u3067\u3001\u4E00\u89A7\u306E\u672B\u5C3E\u306B\u8FFD\u8A18\u3059\u308B\u3002\u65E2\u5B58\u306E\u884C\u306F\u66F8\u304D\u63DB\u3048\u306A\u3044\uFF08\u72B6\u614B\u306E\u66F4\u65B0\u306F\u5225\u306E\u30B3\u30DF\u30C3\u30C8\u3067\u884C\u3046\uFF09\u3002
 - ID \u306F \`OOS-<\u9023\u756A>\`\u3002\u65E5\u4ED8\u306F\u8A18\u9332\u3057\u305F\u65E5\uFF08YYYY-MM-DD\uFF09\u3002
-- \u767A\u898B\u5143: Codex \u306E\u6240\u898B\u306A\u3089 \`review-loop <Run ID> <\u6240\u898B ID>\`\u3001\u30EB\u30FC\u30D7\u4E2D\u306B\u81EA\u5206\u3067\u898B\u3064\u3051\u305F\u3082\u306E\u306F \`review-loop <Run ID> self\`\u3002
+- \u767A\u898B\u5143: \u30EC\u30D3\u30E5\u30A2\u30FC\uFF08Codex\u30FBagy\uFF09\u306E\u6240\u898B\u306A\u3089 \`review-loop <Run ID> <\u6240\u898B ID>\`\u3001\u30EB\u30FC\u30D7\u4E2D\u306B\u81EA\u5206\u3067\u898B\u3064\u3051\u305F\u3082\u306E\u306F \`review-loop <Run ID> self\`\u3002
 - \u5BFE\u8C61\u306F\u30D5\u30A1\u30A4\u30EB\u3068\u884C\uFF08\`path:line\`\uFF09\u3002\u72B6\u614B\u306F\u300C\u672A\u7740\u624B\u300D\u300C\u5BFE\u5FDC\u6E08\u307F\u300D\u300C\u898B\u9001\u308A\u300D\u306E\u3044\u305A\u308C\u304B\u3002
 
 ## \u4E00\u89A7
@@ -1383,7 +1551,7 @@ var renderNextStepAfterTriage = (phase, state) => {
     case "ready_to_finish":
       return `\u5BFE\u5FDC\u3059\u3079\u304D\u6240\u898B\u306F\u3042\u308A\u307E\u305B\u3093\u3002\u6B21\u306E\u5DE5\u7A0B: review-loop \u30B9\u30AD\u30EB\u306E\u300C\u30B3\u30DF\u30C3\u30C8\u30E1\u30C3\u30BB\u30FC\u30B8\u306E\u66F8\u304D\u65B9\u300D\u306B\u5F93\u3063\u3066\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u66F8\u3044\u3066 ${runFileDisplayPath(state.runId, "commit-message.txt")} \u306B\u4FDD\u5B58\u3057\u3001${scriptCommand("finish-run")} --run ${state.runId} \u3092\u5B9F\u884C\u3059\u308B`;
     case "max_rounds":
-      return `\u6700\u5927\u30E9\u30A6\u30F3\u30C9\u6570 ${state.config.maxRounds} \u306B\u9054\u3057\u307E\u3057\u305F\u3002addressed \u306E\u6240\u898B\u306F\u4FEE\u6B63\u3057\u307E\u3059\u304C Codex \u3078\u306E\u30EC\u30D3\u30E5\u30FC\u306F\u51FA\u3055\u305A\u3001\u6B8B\u3063\u305F\u6240\u898B\u3068\u5BFE\u5FDC\u3092\u4F9D\u983C\u8005\u306B\u5831\u544A\u3057\u3066\u5224\u65AD\u3092\u4EF0\u3044\u3067\u304F\u3060\u3055\u3044\uFF08\u30BF\u30FC\u30F3\u3092\u7D42\u3048\u3066\u3088\u3044\u3067\u3059\uFF09`;
+      return `\u6700\u5927\u30E9\u30A6\u30F3\u30C9\u6570 ${state.config.maxRounds} \u306B\u9054\u3057\u307E\u3057\u305F\u3002addressed \u306E\u6240\u898B\u306F\u4FEE\u6B63\u3057\u307E\u3059\u304C\u30EC\u30D3\u30E5\u30FC\u306F\u51FA\u3055\u305A\u3001\u6B8B\u3063\u305F\u6240\u898B\u3068\u5BFE\u5FDC\u3092\u4F9D\u983C\u8005\u306B\u5831\u544A\u3057\u3066\u5224\u65AD\u3092\u4EF0\u3044\u3067\u304F\u3060\u3055\u3044\uFF08\u30BF\u30FC\u30F3\u3092\u7D42\u3048\u3066\u3088\u3044\u3067\u3059\uFF09`;
   }
 };
 var main = async (args) => {

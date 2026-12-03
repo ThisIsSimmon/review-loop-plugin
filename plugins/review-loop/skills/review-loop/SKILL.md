@@ -1,13 +1,13 @@
 ---
 name: review-loop
-description: 実装の完了後に、依頼書の作成 → Codex によるレビュー → 所見の精査と修正 → 差分のみの再レビューを、対応すべき指摘が無くなるまで往復させ、コミットメッセージの作成とコミットの確認（設定により自動コミット）まで行う。「レビューループで」「Codex とレビューを往復して」などの依頼と /review-loop で使う。レビュー 1 回だけの依頼には使わない。
-argument-hint: "[--auto-commit] [--model <model>] [--effort <effort>] <実装依頼または対象の説明>"
+description: 実装の完了後に、依頼書の作成 → Codex・agy（Antigravity CLI）によるレビュー → 所見の精査と修正 → 差分のみの再レビューを、対応すべき指摘が無くなるまで往復させ、コミットメッセージの作成とコミットの確認（設定により自動コミット）まで行う。「レビューループで」「Codex とレビューを往復して」「Gemini にもレビューさせて」などの依頼と /review-loop で使う。レビュー 1 回だけの依頼には使わない。
+argument-hint: "[--auto-commit] [--reviewers <codex,agy>] [--model <model>] [--effort <effort>] [--agy-model <model>] [--agy-effort <effort>] <実装依頼または対象の説明>"
 allowed-tools: Bash(bun ${CLAUDE_PLUGIN_ROOT}/dist/*)
 ---
 
 # Review Loop
 
-実装 → Codex レビュー → 精査・修正 → 再レビューの往復を、人が毎回指示しなくても終わるようにする。工程の進行・レビュー範囲の固定・Codex の呼び出し・対応表の検証・コミットは `${CLAUDE_PLUGIN_ROOT}/dist/` の script が行い、このスキルを読む側（LLM）が行うのは実装、依頼書と対応表の文章、所見の技術的な精査、コミットメッセージの文章だけにする。
+実装 → レビュー（Codex・agy）→ 精査・修正 → 再レビューの往復を、人が毎回指示しなくても終わるようにする。工程の進行・レビュー範囲の固定・レビュアーの呼び出し・対応表の検証・コミットは `${CLAUDE_PLUGIN_ROOT}/dist/` の script が行い、このスキルを読む側（LLM）が行うのは実装、依頼書と対応表の文章、所見の技術的な精査、コミットメッセージの文章だけにする。
 
 ## 登場するもの
 
@@ -15,8 +15,8 @@ allowed-tools: Bash(bun ${CLAUDE_PLUGIN_ROOT}/dist/*)
 | --- | --- |
 | `start-run.mjs` | Run の開始。`.tmp/review-loop/<Run ID>/state.json` を作る |
 | `review-loop:write-review-request` スキル | 1 回目の依頼書（diff から読めない意図・検証状況）を `--out` でファイルに書く |
-| `request-review.mjs` | 作業ツリーをスナップショットし、依頼書と前回の対応表を添えて Codex（`codex exec`、読み取り専用）にレビューさせ、所見を `R<ラウンド>-<番号>` の ID 付きで返す |
-| `review-loop:perform-code-review` スキル | Codex が従うレビュアー側の手順・観点・重大度。本文が Codex へのレビュー依頼に埋め込まれる（このスキルを自分で呼ぶ必要はない） |
+| `request-review.mjs` | 作業ツリーをスナップショットし、依頼書と前回の対応表を添えて設定のレビュアーにレビューさせ、所見を `R<ラウンド>-<番号>` の ID 付きの 1 つの一覧で返す。Codex（`codex exec`）は読み取り専用のサンドボックス、agy（`agy -p`）はスナップショットを展開した使い捨てのクローンで動く。複数なら並列 |
+| `review-loop:perform-code-review` スキル | レビュアーが従う手順・観点・重大度。本文がレビュー依頼に埋め込まれる（このスキルを自分で呼ぶ必要はない） |
 | `record-dispositions.mjs` | 対応表（addressed / rejected / out_of_scope）を検証し、次の工程を決める |
 | `finish-run.mjs` | レビュー済みの内容と作業ツリーが同じことを確かめ、確認待ちにするかコミットする |
 | `pause-run.mjs` | 依頼者へ質問するために一時停止する（Stop フックが止めるのを許す） |
@@ -31,10 +31,12 @@ allowed-tools: Bash(bun ${CLAUDE_PLUGIN_ROOT}/dist/*)
 
 | 項目 | 既定値 | 意味 |
 | --- | --- | --- |
-| `model` / `reasoningEffort` | `null` | Codex のモデルと effort。`null` は Codex の既定 |
-| `maxRounds` | `5` | Codex へ出すレビューの回数の上限 |
+| `reviewers` | `["codex"]` | レビュアー。`["codex"]` / `["agy"]` / `["codex", "agy"]` |
+| `codex.model` / `codex.reasoningEffort` | `null` | Codex のモデルと effort。`null` は Codex の既定（トップレベルの `model` / `reasoningEffort` も同じ意味） |
+| `agy.model` / `agy.effort` | `null` | agy のモデル（`agy models` の ID）と effort（`low`〜`max`）。`null` は agy の既定 |
+| `maxRounds` | `5` | レビューを出す回数の上限 |
 | `autoCommit` | `false` | `true` なら確認を挟まずにコミットする |
-| `timeoutMinutes` | `30` | 1 回のレビューの打ち切り時間 |
+| `timeoutMinutes` | `30` | 1 回のレビューの打ち切り時間（レビュアーごと） |
 | `conventionFiles` | `null` | 規約ファイル。`null` は `AGENTS.md`・`CLAUDE.md`・`.claude/CLAUDE.md` のうち、あるもの |
 | `outOfScopeFile` | `docs/out-of-scope-todo.md` | 範囲外の問題の記録先。無ければ雛形から作られる |
 | `lintCommand` / `testCommand` | `null` | 実装と修正のあとに通すコマンド。`null` は規約ファイルの決まりに従う |
@@ -50,7 +52,7 @@ bun ${CLAUDE_PLUGIN_ROOT}/dist/start-run.mjs --task "<依頼の一言要約>"
 
 - 出力の Run ID（`YYYY-MM-DD.HHmmss`）を以降の `--run` に使う。進行中の Run が 1 つだけなら `--run` は省略できる。
 - 開始時点の未コミット変更が警告されたら、それもレビューとコミットに含まれる。依頼と無関係なら依頼者に確認してから進む。
-- 依頼文で `--auto-commit`・`--model`・`--effort` が指定されたら、同名の引数（`--auto-commit true` など）で渡す。`--max-rounds <n>`・`--timeout-minutes <n>` も渡せる。
+- 依頼文で `--auto-commit`・`--reviewers`・`--model`・`--effort`・`--agy-model`・`--agy-effort` が指定されたら、同名の引数（`--auto-commit true`・`--reviewers codex,agy` など）で渡す。`--model` / `--effort` は Codex の、`--agy-*` は agy の値。`--max-rounds <n>`・`--timeout-minutes <n>` も渡せる。
 - script の出力にある次の工程のコマンドは、実際のパスに展開されている。以降はそれをそのまま使ってよい。
 
 ### 1. 実装
@@ -59,7 +61,7 @@ bun ${CLAUDE_PLUGIN_ROOT}/dist/start-run.mjs --task "<依頼の一言要約>"
 
 ### 2. 依頼書（1 回目だけ）
 
-`review-loop:write-review-request` スキルを引数 `--out .tmp/review-loop/<run>/1.request.md` で実行する。依頼書は Codex に毎ラウンド渡される。
+`review-loop:write-review-request` スキルを引数 `--out .tmp/review-loop/<run>/1.request.md` で実行する。依頼書はレビュアーに毎ラウンド渡される。
 
 ### 3. レビュー依頼
 
@@ -67,18 +69,20 @@ bun ${CLAUDE_PLUGIN_ROOT}/dist/start-run.mjs --task "<依頼の一言要約>"
 bun ${CLAUDE_PLUGIN_ROOT}/dist/request-review.mjs --run <run>
 ```
 
-- Codex のレビューは数分以上かかることがあるので、バックグラウンドで実行して完了通知を待つ。待つ間に作業ツリーを変えない（レビュー済みの内容と食い違う）。
-- 2 回目以降も同じコマンド。script が「前回のスナップショットからの差分のみ」と前回の対応表を Codex に渡す。
-- 失敗（タイムアウト・Codex のエラー・応答の形式不正）は工程 `review_failed` になり、出力にログの場所が出る。原因を見て、同じコマンドで再実行するか、依頼者に報告する。原因を見ずに再実行しない。
+- レビューは数分以上かかることがあるので、バックグラウンドで実行して完了通知を待つ。待つ間に作業ツリーを変えない（レビュー済みの内容と食い違い、変わっていれば script が失敗にする）。
+- 2 回目以降も同じコマンド。script が「前回のスナップショットからの差分のみ」と前回の対応表（全レビュアーの所見の分）をレビュアーに渡す。
+- 失敗（タイムアウト・CLI のエラー・応答の形式不正・agy が許可されていない操作を試みて途中で終わった、など）は、1 人でも失敗すれば工程 `review_failed` になり、出力にレビュアーごとの理由とログ（`.tmp/review-loop/<run>/<ラウンド>.<レビュアー>.log`）の場所が出る。原因を見て、同じコマンドで再実行するか、依頼者に報告する。原因を見ずに再実行しない。再実行では、作業ツリーを変えていなければ成功したレビュアーの結果を使い回し、失敗したレビュアーだけが動く。
+- 失敗が続く（agy の利用枠切れなど）ときは依頼者に報告する。依頼者がそのラウンドを残りのレビュアーだけで進めると決めたときだけ、`--skip-reviewer agy` を付けて再実行する。自分の判断では外さない。
 
 ### 4. 所見の精査
 
-出力された所見を 1 件ずつ、現物（コード・`git diff`・テストの実行）に当たって判定する。Codex の所見は外部のレビュアーの意見として扱い、正しさを確かめてから対応する。
+出力された所見を 1 件ずつ、現物（コード・`git diff`・テストの実行）に当たって判定する。レビュアー（Codex・agy）の所見は外部のレビュアーの意見として扱い、正しさを確かめてから対応する。
 
 - **鵜呑みにしない**: 所見の主張（「〜が壊れる」「〜が呼ばれていない」）は、該当箇所を読み、必要ならテストやコマンドで再現してから判定する。却下するときも推測で却下しない。
 - **確かめる観点**: このコードベースで技術的に正しいか／直すと既存の挙動を壊さないか／今の実装に理由（互換性・依頼者の決定・意図的な設計）が無いか／レビュアーが文脈（依頼書の意図）を取り違えていないか。
 - **作り込みの提案は使われ方を確かめる**: 「ちゃんと実装すべき」「汎用化すべき」の類は、呼び出し元を検索して実際に使われているかを確かめ、使われていない機能を足さない。
 - **判断できないものは依頼者に聞く**: 現物で確かめられない、依頼者の過去の決定と食い違う、設計の方向を変える所見は、`pause-run.mjs` で一時停止して依頼者に尋ねる。
+- **レビュアーが複数のとき**: 所見は 1 つの通し番号の一覧で、見出しに出したレビュアーが付く。「同じ箇所」と出た所見は、別のレビュアーが同じファイルのほぼ同じ行に出したもの（目安なので、付いていない所見同士が同じ問題のこともある）。同じ問題なら同じ分類にし、note に相手の ID（「R1-2 と同じ」など）を書く。別の問題ならそれぞれ判定する。2 人の意見が割れたら、どちらが多数かではなく現物で決める。
 - **お礼や同意の言葉は書かない**: 対応表の note には、直す内容か根拠の事実だけを書く。
 
 | 分類 | 基準 | note |
@@ -113,7 +117,7 @@ bun ${CLAUDE_PLUGIN_ROOT}/dist/record-dispositions.mjs --run <run>
 
 - `fixing`: `addressed` の所見を直す。重大なもの（壊れる・セキュリティ）→ 単純なもの → 構造の変更の順に 1 件ずつ直し、テストと lint を通して工程 3 へ戻る（依頼書は作り直さない）。
 - `ready_to_finish`: 工程 6 へ。
-- `max_rounds`: 最大ラウンドに達した。`addressed` の所見は直すが Codex へは出さず、残った所見と対応を依頼者に報告して判断を仰ぐ（ターンを終えてよい）。依頼者が続行を選んだら `bun ${CLAUDE_PLUGIN_ROOT}/dist/request-review.mjs --run <run> --max-rounds <新しい上限>` で再開する。レビュー無しでコミットする判断なら Run を `--abort` し、ループの外で通常どおりコミットする。
+- `max_rounds`: 最大ラウンドに達した。`addressed` の所見は直すがレビューには出さず、残った所見と対応を依頼者に報告して判断を仰ぐ（ターンを終えてよい）。依頼者が続行を選んだら `bun ${CLAUDE_PLUGIN_ROOT}/dist/request-review.mjs --run <run> --max-rounds <新しい上限>` で再開する。レビュー無しでコミットする判断なら Run を `--abort` し、ループの外で通常どおりコミットする。
 
 ### 6. 完了
 
@@ -136,16 +140,16 @@ bun ${CLAUDE_PLUGIN_ROOT}/dist/record-dispositions.mjs --run <run>
 
 ## 範囲外の問題
 
-ループ中に自分で見つけた、依頼の完了に必須でない不具合・改善案は、修正せずに範囲外の記録先へ追記する（発見元は `review-loop <Run ID> self`）。依頼範囲を勝手に広げない。Codex の所見を `out_of_scope` にしたものも同じファイルへ。追記は記録先の「記入の決まり」に従う。
+ループ中に自分で見つけた、依頼の完了に必須でない不具合・改善案は、修正せずに範囲外の記録先へ追記する（発見元は `review-loop <Run ID> self`）。依頼範囲を勝手に広げない。レビュアーの所見を `out_of_scope` にしたものも同じファイルへ。追記は記録先の「記入の決まり」に従う。
 
 ## 止め方・一時停止・Stop フック
 
 - 中止: `bun ${CLAUDE_PLUGIN_ROOT}/dist/finish-run.mjs --run <run> --abort`。作業ツリーは残る。
 - 一時停止: 依頼者に質問して答えを待ちたいときは `bun ${CLAUDE_PLUGIN_ROOT}/dist/pause-run.mjs --run <run> --reason "<質問の要約>"` を実行してからターンを終える。次の工程の script を実行すると解除される。
-- プラグインの Stop フック（`stop-guard.mjs`）は、Run の工程が `implementing` / `reviewing` / `triaging` / `fixing` / `ready_to_finish` のままターンを終えようとしたとき、次の工程を理由にして続行させる。バックグラウンドのコマンドが動いている間（Codex のレビュー待ち）、一時停止中、依頼者の判断待ちの工程（`awaiting_confirmation` / `review_failed` / `max_rounds`）では止めてよい。24 時間更新の無い Run は見張らない。
+- プラグインの Stop フック（`stop-guard.mjs`）は、Run の工程が `implementing` / `reviewing` / `triaging` / `fixing` / `ready_to_finish` のままターンを終えようとしたとき、次の工程を理由にして続行させる。バックグラウンドのコマンドが動いている間（レビュー待ち）、一時停止中、依頼者の判断待ちの工程（`awaiting_confirmation` / `review_failed` / `max_rounds`）では止めてよい。24 時間更新の無い Run は見張らない。
 - Claude Code は Stop フックによる連続の続行を一定回数で打ち切るが、ツールを呼ぶたびに数え直すので、往復の上限は `maxRounds` で守る。
 - Run は開始時のセッション ID（環境変数 `CLAUDE_CODE_SESSION_ID`）を記録し、Stop フックはフック入力の `session_id` と一致する Run だけを見張る（ID が取れなかった Run はすべてのセッションが見張る）。同じリポジトリの別セッションは縛らない。
-- `request-review.mjs` が途中で死んで `reviewing` のまま残った Run は、打ち切り時間（`timeoutMinutes`）を過ぎ、記録した codex のプロセスが終わっていれば、同じコマンドで再実行できる。それまでは実行中とみなして待つ。
+- `request-review.mjs` が途中で死んで `reviewing` のまま残った Run は、打ち切り時間（`timeoutMinutes`）を過ぎ、記録したレビュアーのプロセスがすべて終わっていれば、同じコマンドで再実行できる。それまでは実行中とみなして待つ。
 
 ## 完了条件
 

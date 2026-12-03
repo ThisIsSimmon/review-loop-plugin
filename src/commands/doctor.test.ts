@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
 	checkBun,
 	findAllowRule,
+	findLowAgyQuotas,
 	formatReport,
 	isVersionAtLeast,
 	matchesAllowRule,
@@ -98,5 +99,20 @@ describe('formatReport', () => {
 				'結果: NG 1 件 / 注意 1 件 / OK 1 件',
 			].join('\n'),
 		);
+	});
+});
+
+describe('findLowAgyQuotas', () => {
+	test('残りが 10% を下回る枠だけを拾う', () => {
+		const usage = [
+			'Gemini Models\tWeekly Limit Remaining\t98%\t2026-12-09T03:14:19Z',
+			'Gemini Models\tFive Hour Limit Remaining\t7%\t2026-12-03T05:57:18Z',
+			'Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z',
+			'Fetching...',
+		].join('\n');
+		expect(findLowAgyQuotas(usage)).toEqual([
+			'Gemini Models の Five Hour Limit Remaining: 7%（リセット 2026-12-03T05:57:18Z）',
+		]);
+		expect(findLowAgyQuotas('')).toEqual([]);
 	});
 });

@@ -13,9 +13,14 @@ import { readdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import * as v from 'valibot';
 import {
+	AGY_EFFORTS,
+	type AgyEffort,
+	migrateStoredConfig,
 	REASONING_EFFORTS,
+	REVIEWER_IDS,
 	type ReasoningEffort,
 	ReviewLoopConfigSchema,
+	type ReviewerId,
 } from './config';
 import { isNotFoundError, readTextIfExists, writeJson, writeText } from './fs';
 import { findRepoRoot } from './git';
@@ -43,7 +48,7 @@ export type RunPhase = (typeof RUN_PHASES)[number];
 
 export const PHASE_LABELS: Record<RunPhase, string> = {
 	implementing: '実装中',
-	reviewing: 'Codex のレビュー待ち',
+	reviewing: 'レビュー待ち',
 	triaging: '所見の精査待ち',
 	fixing: '指摘への対応中',
 	ready_to_finish: 'コミットの準備待ち',
@@ -76,14 +81,35 @@ export const ObjectNameSchema = v.pipe(
 	v.regex(OBJECT_NAME_PATTERN),
 );
 
-export const RunStateSchema = v.object({
+/**
+ * 古い形の状態ファイルを今の形にする。レビュアーが Codex だけだった頃の Run は、pid を `reviewPid` 1 つで持ち、
+ * 設定にレビュアーの一覧が無い（プラグインを更新しても、進行中の Run をそのまま続けられるようにする）。
+ */
+export const migrateStoredState = (raw: unknown): unknown => {
+	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
+	const { reviewPid, ...record } = raw as Record<string, unknown>;
+	return {
+		...record,
+		reviewPids:
+			'reviewPids' in record
+				? record.reviewPids
+				: typeof reviewPid === 'number'
+					? { codex: reviewPid }
+					: {},
+		config: migrateStoredConfig(record.config),
+	};
+};
+
+const PidSchema = v.pipe(v.number(), v.integer(), v.minValue(1));
+
+const RunStateObjectSchema = v.object({
 	runId: v.pipe(v.string(), v.regex(RUN_ID_PATTERN)),
 	task: v.string(),
 	startedAt: v.pipe(v.string(), v.isoTimestamp()),
 	updatedAt: v.pipe(v.string(), v.isoTimestamp()),
 	baseCommit: ObjectNameSchema,
 	phase: v.picklist(RUN_PHASES),
-	/** 直近に Codex へ出したラウンド番号。0 は未レビュー */
+	/** 直近にレビューを終えたラウンド番号。0 は未レビュー */
 	round: v.pipe(v.number(), v.integer(), v.minValue(0)),
 	/** ラウンド番号 → レビュー依頼時のツリー オブジェクト */
 	snapshots: v.record(v.string(), ObjectNameSchema),
@@ -92,12 +118,19 @@ export const RunStateSchema = v.object({
 	paused: v.boolean(),
 	/** Run を始めたセッション（CLAUDE_CODE_SESSION_ID）。取れなければ null で、どのセッションの Stop フックも見張る */
 	sessionId: v.nullable(v.string()),
-	/** 実行中の codex の pid。reviewing のまま残った Run を再実行してよいかの生存確認に使う。レビューが終われば null */
-	reviewPid: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1))),
+	/** 実行中のレビュアーの pid（レビュアー → pid）。reviewing のまま残った Run を再実行してよいかの生存確認に使う。レビューが終われば空 */
+	reviewPids: v.record(v.picklist(REVIEWER_IDS), PidSchema),
 	commitSha: v.nullable(ObjectNameSchema),
 	lastError: v.nullable(v.string()),
 });
-export type RunState = v.InferOutput<typeof RunStateSchema>;
+
+export const RunStateSchema = v.pipe(
+	v.unknown(),
+	v.transform(migrateStoredState),
+	RunStateObjectSchema,
+);
+export type RunState = v.InferOutput<typeof RunStateObjectSchema>;
+export type ReviewPids = Partial<Record<ReviewerId, number>>;
 
 /** 対象のリポジトリと、その作業用ディレクトリ（`<root>/.tmp/review-loop`） */
 export type Workspace = { root: string; workDir: string };
@@ -251,17 +284,48 @@ export const resolveRunState = async (
 	);
 };
 
-export const parseReasoningEffort = (
+const parsePicklistFlag = <const T extends readonly string[]>(
+	options: T,
 	value: string | undefined,
-): ReasoningEffort | undefined => {
+	flag: string,
+): T[number] | undefined => {
 	if (value === undefined) return undefined;
-	const result = v.safeParse(v.picklist(REASONING_EFFORTS), value);
-	if (!result.success) {
+	if (!options.includes(value)) {
 		throw new Error(
-			`--effort は ${REASONING_EFFORTS.join(' | ')} のいずれかで指定してください: ${value}`,
+			`${flag} は ${options.join(' | ')} のいずれかで指定してください: ${value}`,
 		);
 	}
-	return result.output;
+	return value;
+};
+
+/** `--effort`（Codex の推論の強さ） */
+export const parseReasoningEffort = (
+	value: string | undefined,
+	flag = '--effort',
+): ReasoningEffort | undefined =>
+	parsePicklistFlag(REASONING_EFFORTS, value, flag);
+
+/** `--agy-effort` */
+export const parseAgyEffort = (
+	value: string | undefined,
+	flag = '--agy-effort',
+): AgyEffort | undefined => parsePicklistFlag(AGY_EFFORTS, value, flag);
+
+/** `--reviewers codex,agy` の形。重複と空は設定の検証で拒否する */
+export const parseReviewerList = (
+	value: string | undefined,
+	flag = '--reviewers',
+): ReviewerId[] | undefined => {
+	if (value === undefined) return undefined;
+	return value
+		.split(',')
+		.map((item) => item.trim())
+		.filter((item) => item !== '')
+		.map((item) => {
+			const id = parsePicklistFlag(REVIEWER_IDS, item, flag);
+			if (id === undefined) throw new Error(`${flag} が空です`);
+			return id;
+		});
 };
 
 /** cwd を含む git リポジトリの作業場所。リポジトリの外なら使い方のエラー */

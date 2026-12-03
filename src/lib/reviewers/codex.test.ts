@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { buildCodexExecArgs } from './codex-exec';
+import { buildCodexExecArgs } from './codex';
 
 describe('buildCodexExecArgs', () => {
 	test('読み取り専用・セッション非保存・スキーマ・出力先を固定し、モデルと effort は指定時だけ付ける', () => {

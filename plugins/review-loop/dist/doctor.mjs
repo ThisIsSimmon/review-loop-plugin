@@ -204,6 +204,19 @@ function regex(requirement, message$1) {
     }
   };
 }
+function transform(operation) {
+  return {
+    kind: "transformation",
+    type: "transform",
+    reference: transform,
+    async: false,
+    operation,
+    "~run"(dataset) {
+      dataset.value = this.operation(dataset.value);
+      return dataset;
+    }
+  };
+}
 function getFallback(schema, dataset, config$1) {
   return typeof schema.fallback === "function" ? schema.fallback(dataset, config$1) : schema.fallback;
 }
@@ -670,6 +683,28 @@ function string(message$1) {
     }
   });
 }
+function unknown() {
+  return _standardSchema({
+    kind: "schema",
+    type: "unknown",
+    reference: unknown,
+    expects: "unknown",
+    async: false,
+    "~run"(dataset) {
+      dataset.typed = true;
+      return dataset;
+    }
+  });
+}
+function omit(schema, keys) {
+  const entries$1 = { ...schema.entries };
+  for (const key of keys)
+    delete entries$1[key];
+  return _standardSchema({
+    ...schema,
+    entries: entries$1
+  });
+}
 function partial(schema, keys) {
   const entries$1 = {};
   for (const key in schema.entries)
@@ -804,6 +839,7 @@ var runMain = async (main) => {
 
 // src/lib/config.ts
 var PROJECT_CONFIG_PATH = ".claude/review-loop.json";
+var REVIEWER_IDS = ["codex", "agy"];
 var REASONING_EFFORTS = [
   "none",
   "minimal",
@@ -812,6 +848,7 @@ var REASONING_EFFORTS = [
   "high",
   "xhigh"
 ];
+var AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 var DEFAULT_CONVENTION_FILES = [
   "AGENTS.md",
   "CLAUDE.md",
@@ -819,9 +856,19 @@ var DEFAULT_CONVENTION_FILES = [
 ];
 var RepoRelativePathSchema = pipe(string(), minLength(1), check((path) => !path.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(path) && !path.split(/[\\/]/).includes(".."), "\u30EA\u30DD\u30B8\u30C8\u30EA\u30EB\u30FC\u30C8\u304B\u3089\u306E\u76F8\u5BFE\u30D1\u30B9\u3067\u3001.. \u3092\u542B\u307E\u306A\u3044\u5F62\u306B\u3057\u3066\u304F\u3060\u3055\u3044"));
 var NonEmptyStringSchema = pipe(string(), minLength(1));
-var ReviewLoopConfigSchema = object({
+var CodexConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
-  reasoningEffort: nullable(picklist(REASONING_EFFORTS)),
+  reasoningEffort: nullable(picklist(REASONING_EFFORTS))
+});
+var AgyConfigSchema = strictObject({
+  model: nullable(NonEmptyStringSchema),
+  effort: nullable(picklist(AGY_EFFORTS))
+});
+var ReviewersSchema = pipe(array(picklist(REVIEWER_IDS)), minLength(1, "\u30EC\u30D3\u30E5\u30A2\u30FC\u3092 1 \u3064\u4EE5\u4E0A\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044"), check((ids) => new Set(ids).size === ids.length, "\u540C\u3058\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059"));
+var ReviewLoopConfigSchema = object({
+  reviewers: ReviewersSchema,
+  codex: CodexConfigSchema,
+  agy: AgyConfigSchema,
   maxRounds: pipe(number(), integer(), minValue(1)),
   autoCommit: boolean(),
   timeoutMinutes: pipe(number(), integer(), minValue(1)),
@@ -832,8 +879,9 @@ var ReviewLoopConfigSchema = object({
   checkPushAfterCommit: boolean()
 });
 var DEFAULT_CONFIG2 = {
-  model: null,
-  reasoningEffort: null,
+  reviewers: ["codex"],
+  codex: { model: null, reasoningEffort: null },
+  agy: { model: null, effort: null },
   maxRounds: 5,
   autoCommit: false,
   timeoutMinutes: 30,
@@ -845,24 +893,65 @@ var DEFAULT_CONFIG2 = {
 };
 var ProjectConfigFileSchema = strictObject({
   $schema: optional(string()),
-  ...partial(ReviewLoopConfigSchema).entries
+  model: optional(CodexConfigSchema.entries.model),
+  reasoningEffort: optional(CodexConfigSchema.entries.reasoningEffort),
+  reviewers: optional(ReviewersSchema),
+  codex: optional(partial(CodexConfigSchema)),
+  agy: optional(partial(AgyConfigSchema)),
+  ...partial(omit(ReviewLoopConfigSchema, ["reviewers", "codex", "agy"])).entries
 });
+var definedEntries = (value) => Object.fromEntries(Object.entries(value ?? {}).filter(([, item]) => item !== undefined));
 var applyConfigOverrides = (fileConfig, overrides) => {
   const parsedFile = safeParse(ProjectConfigFileSchema, fileConfig);
   if (!parsedFile.success || Array.isArray(fileConfig)) {
     throw new Error(`${PROJECT_CONFIG_PATH} \u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059: ${parsedFile.success ? "JSON \u306E\u30AA\u30D6\u30B8\u30A7\u30AF\u30C8\u306B\u3057\u3066\u304F\u3060\u3055\u3044" : formatIssues(parsedFile.issues)}`);
   }
-  const { $schema: _, ...fromFile } = parsedFile.output;
-  const defined = Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined));
+  const {
+    $schema: _,
+    model,
+    reasoningEffort,
+    codex: fileCodex,
+    agy: fileAgy,
+    ...fromFile
+  } = parsedFile.output;
+  if (model !== undefined && fileCodex?.model !== undefined || reasoningEffort !== undefined && fileCodex?.reasoningEffort !== undefined) {
+    throw new Error(`${PROJECT_CONFIG_PATH} \u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059: \u30C8\u30C3\u30D7\u30EC\u30D9\u30EB\u306E model / reasoningEffort \u306F codex.model / codex.reasoningEffort \u306E\u53E4\u3044\u66F8\u304D\u65B9\u3067\u3059\u3002\u3069\u3061\u3089\u304B\u4E00\u65B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044`);
+  }
+  const { codex: overrideCodex, agy: overrideAgy, ...rest } = overrides;
   const result = safeParse(ReviewLoopConfigSchema, {
     ...DEFAULT_CONFIG2,
     ...fromFile,
-    ...defined
+    ...definedEntries(rest),
+    codex: {
+      ...DEFAULT_CONFIG2.codex,
+      ...definedEntries({ model, reasoningEffort }),
+      ...definedEntries(fileCodex),
+      ...definedEntries(overrideCodex)
+    },
+    agy: {
+      ...DEFAULT_CONFIG2.agy,
+      ...definedEntries(fileAgy),
+      ...definedEntries(overrideAgy)
+    }
   });
   if (!result.success) {
     throw new Error(`review-loop \u306E\u8A2D\u5B9A\u304C\u4E0D\u6B63\u3067\u3059: ${formatIssues(result.issues)}`);
   }
   return result.output;
+};
+var migrateStoredConfig = (raw) => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return raw;
+  const record = raw;
+  if ("reviewers" in record || "codex" in record)
+    return raw;
+  const { model = null, reasoningEffort = null, ...rest } = record;
+  return {
+    ...rest,
+    reviewers: DEFAULT_CONFIG2.reviewers,
+    codex: { model, reasoningEffort },
+    agy: DEFAULT_CONFIG2.agy
+  };
 };
 var loadConfig = async (repoRoot, overrides = {}) => {
   const text = await readTextIfExists(join(repoRoot, PROJECT_CONFIG_PATH));
@@ -886,8 +975,18 @@ var resolveConventionFiles = async (config, exists) => {
   }
   return found;
 };
+var REVIEWER_LABELS = {
+  codex: "Codex",
+  agy: "agy"
+};
+var reviewerSettings = (config, id) => id === "codex" ? { model: config.codex.model, effort: config.codex.reasoningEffort } : { model: config.agy.model, effort: config.agy.effort };
+var describeReviewerConfig = (config, id) => {
+  const { model, effort } = reviewerSettings(config, id);
+  return `${REVIEWER_LABELS[id]}\uFF08\u30E2\u30C7\u30EB ${model ?? "\u65E2\u5B9A"} / effort ${effort ?? "\u65E2\u5B9A"}\uFF09`;
+};
 var describeConfig = (config) => [
-  `- \u8A2D\u5B9A: \u30E2\u30C7\u30EB ${config.model ?? "Codex \u65E2\u5B9A"} / effort ${config.reasoningEffort ?? "Codex \u65E2\u5B9A"} / \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
+  `- \u30EC\u30D3\u30E5\u30A2\u30FC: ${config.reviewers.map((id) => describeReviewerConfig(config, id)).join("\u3001")}`,
+  `- \u8A2D\u5B9A: \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
   `- lint: ${config.lintCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"} / \u30C6\u30B9\u30C8: ${config.testCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"}`,
   `- \u7BC4\u56F2\u5916\u306E\u8A18\u9332\u5148: ${config.outOfScopeFile}`
 ];
@@ -1046,7 +1145,7 @@ var RUN_PHASES = [
 ];
 var PHASE_LABELS = {
   implementing: "\u5B9F\u88C5\u4E2D",
-  reviewing: "Codex \u306E\u30EC\u30D3\u30E5\u30FC\u5F85\u3061",
+  reviewing: "\u30EC\u30D3\u30E5\u30FC\u5F85\u3061",
   triaging: "\u6240\u898B\u306E\u7CBE\u67FB\u5F85\u3061",
   fixing: "\u6307\u6458\u3078\u306E\u5BFE\u5FDC\u4E2D",
   ready_to_finish: "\u30B3\u30DF\u30C3\u30C8\u306E\u6E96\u5099\u5F85\u3061",
@@ -1070,7 +1169,18 @@ var TERMINAL_PHASES = new Set([
 var RUN_ID_PATTERN = /^\d{4}-\d{2}-\d{2}\.\d{6}$/;
 var OBJECT_NAME_PATTERN = /^[0-9a-f]{40}$/;
 var ObjectNameSchema = pipe(string(), regex(OBJECT_NAME_PATTERN));
-var RunStateSchema = object({
+var migrateStoredState = (raw) => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return raw;
+  const { reviewPid, ...record } = raw;
+  return {
+    ...record,
+    reviewPids: "reviewPids" in record ? record.reviewPids : typeof reviewPid === "number" ? { codex: reviewPid } : {},
+    config: migrateStoredConfig(record.config)
+  };
+};
+var PidSchema = pipe(number(), integer(), minValue(1));
+var RunStateObjectSchema = object({
   runId: pipe(string(), regex(RUN_ID_PATTERN)),
   task: string(),
   startedAt: pipe(string(), isoTimestamp()),
@@ -1082,10 +1192,11 @@ var RunStateSchema = object({
   config: ReviewLoopConfigSchema,
   paused: boolean(),
   sessionId: nullable(string()),
-  reviewPid: nullable(pipe(number(), integer(), minValue(1))),
+  reviewPids: record(picklist(REVIEWER_IDS), PidSchema),
   commitSha: nullable(ObjectNameSchema),
   lastError: nullable(string())
 });
+var RunStateSchema = pipe(unknown(), transform(migrateStoredState), RunStateObjectSchema);
 var workspaceFor = (root) => ({
   root,
   workDir: join3(root, WORK_DIR_RELATIVE)
@@ -1180,14 +1291,25 @@ var resolveRunState = async (runId, workDir) => {
   }
   throw new Error(`\u9032\u884C\u4E2D\u306E Run \u304C\u8907\u6570\u3042\u308A\u307E\u3059\uFF08${active.map((state) => state.runId).join(", ")}\uFF09\u3002--run <run-id> \u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044`);
 };
-var parseReasoningEffort = (value) => {
+var parsePicklistFlag = (options, value, flag) => {
   if (value === undefined)
     return;
-  const result = safeParse(picklist(REASONING_EFFORTS), value);
-  if (!result.success) {
-    throw new Error(`--effort \u306F ${REASONING_EFFORTS.join(" | ")} \u306E\u3044\u305A\u308C\u304B\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044: ${value}`);
+  if (!options.includes(value)) {
+    throw new Error(`${flag} \u306F ${options.join(" | ")} \u306E\u3044\u305A\u308C\u304B\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044: ${value}`);
   }
-  return result.output;
+  return value;
+};
+var parseReasoningEffort = (value, flag = "--effort") => parsePicklistFlag(REASONING_EFFORTS, value, flag);
+var parseAgyEffort = (value, flag = "--agy-effort") => parsePicklistFlag(AGY_EFFORTS, value, flag);
+var parseReviewerList = (value, flag = "--reviewers") => {
+  if (value === undefined)
+    return;
+  return value.split(",").map((item) => item.trim()).filter((item) => item !== "").map((item) => {
+    const id = parsePicklistFlag(REVIEWER_IDS, item, flag);
+    if (id === undefined)
+      throw new Error(`${flag} \u304C\u7A7A\u3067\u3059`);
+    return id;
+  });
 };
 var resolveWorkspace = async (cwd = process.cwd()) => {
   const root = await findRepoRoot(cwd);
@@ -1291,6 +1413,66 @@ var checkCodex = async (cwd) => {
       hint: "codex login \u3092\u5B9F\u884C\u3059\u308B"
     }
   ];
+};
+var AGY_LOW_QUOTA_PERCENT = 10;
+var findLowAgyQuotas = (usage) => usage.split(`
+`).map((line) => line.split("\t").map((cell) => cell.trim())).filter((cells) => {
+  const percent = /^(\d+)%$/.exec(cells[2] ?? "");
+  return percent !== null && Number(percent[1]) < AGY_LOW_QUOTA_PERCENT;
+}).map((cells) => `${cells[0]} \u306E ${cells[1]}: ${cells[2]}\uFF08\u30EA\u30BB\u30C3\u30C8 ${cells[3] ?? "\u4E0D\u660E"}\uFF09`);
+var checkAgy = async (cwd) => {
+  let version;
+  try {
+    const result = await runProcess("agy", ["--version"], { cwd });
+    if (result.exitCode !== 0) {
+      const output = `${result.stdout}${result.stderr}`.trim();
+      return [
+        {
+          label: "agy\uFF08Antigravity CLI\uFF09",
+          status: "fail",
+          detail: `agy --version \u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08exit ${result.exitCode}\uFF09${output ? `: ${output}` : ""}`,
+          hint: "agy update \u3067\u66F4\u65B0\u3059\u308B\u304B\u5165\u308C\u76F4\u3059"
+        }
+      ];
+    }
+    version = result.stdout.trim();
+  } catch {
+    return [
+      {
+        label: "agy\uFF08Antigravity CLI\uFF09",
+        status: "fail",
+        detail: "agy \u304C PATH \u306B\u3042\u308A\u307E\u305B\u3093",
+        hint: "https://antigravity.google/ \u306E\u624B\u9806\u3067 Antigravity CLI \u3092\u5165\u308C\u308B"
+      }
+    ];
+  }
+  const usage = await runProcess("agy", ["usage"], { cwd });
+  const usageText = `${usage.stdout}${usage.stderr}`.trim();
+  const results = [
+    { label: "agy\uFF08Antigravity CLI\uFF09", status: "ok", detail: version }
+  ];
+  if (usage.exitCode !== 0) {
+    results.push({
+      label: "agy \u306E\u30ED\u30B0\u30A4\u30F3\u3068\u5229\u7528\u67A0",
+      status: "fail",
+      detail: usageText || `agy usage \u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08exit ${usage.exitCode}\uFF09`,
+      hint: "\u7AEF\u672B\u3067 agy \u3092\u4E00\u5EA6\u5BFE\u8A71\u3067\u8D77\u52D5\u3057\u3066\u30ED\u30B0\u30A4\u30F3\u3059\u308B\uFF08\u30D8\u30C3\u30C9\u30EC\u30B9\u306E agy -p \u306F\u4FDD\u5B58\u6E08\u307F\u306E\u30ED\u30B0\u30A4\u30F3\u3092\u4F7F\u3046\uFF09"
+    });
+    return results;
+  }
+  const low = findLowAgyQuotas(usage.stdout);
+  results.push(low.length > 0 ? {
+    label: "agy \u306E\u30ED\u30B0\u30A4\u30F3\u3068\u5229\u7528\u67A0",
+    status: "warn",
+    detail: [`\u6B8B\u308A\u304C ${AGY_LOW_QUOTA_PERCENT}% \u3092\u4E0B\u56DE\u3063\u3066\u3044\u308B\u67A0\u304C\u3042\u308A\u307E\u3059`, ...low].join(`
+`),
+    hint: "\u30EA\u30BB\u30C3\u30C8\u3092\u5F85\u3064\u304B\u3001\u305D\u306E\u30E9\u30A6\u30F3\u30C9\u3060\u3051\u4F9D\u983C\u8005\u306E\u5224\u65AD\u3067 --skip-reviewer agy \u3092\u4F7F\u3046"
+  } : { label: "agy \u306E\u30ED\u30B0\u30A4\u30F3\u3068\u5229\u7528\u67A0", status: "ok", detail: "\u30ED\u30B0\u30A4\u30F3\u6E08\u307F" });
+  return results;
+};
+var REVIEWER_CHECKS = {
+  codex: checkCodex,
+  agy: checkAgy
 };
 var checkHead = async (root) => {
   const result = await createGitRunner(root)(["rev-parse", "--verify", "HEAD"]);
@@ -1447,9 +1629,13 @@ var main = async (args) => {
     usage: `Usage: ${scriptCommand("doctor")} [--run-commands]`
   });
   const cwd = process.cwd();
-  const results = [checkBun(), ...await checkCodex(cwd)];
+  const results = [checkBun()];
   const root = await findRepoRoot(cwd);
-  if (root === null) {
+  const configCheck = root === null ? null : await checkConfig(root);
+  const reviewers = configCheck?.config?.reviewers ?? DEFAULT_CONFIG2.reviewers;
+  for (const id of reviewers)
+    results.push(...await REVIEWER_CHECKS[id](cwd));
+  if (root === null || configCheck === null) {
     results.push({
       label: "git",
       status: "fail",
@@ -1458,7 +1644,7 @@ var main = async (args) => {
     });
   } else {
     results.push(await checkHead(root));
-    const { result, config } = await checkConfig(root);
+    const { result, config } = configCheck;
     results.push(result, await checkAllowRule(root));
     if (config !== null) {
       const run = switches.has("--run-commands");

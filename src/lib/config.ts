@@ -12,6 +12,11 @@ import { errorMessage, formatIssues } from './util';
 /** リポジトリルートからの相対パス */
 export const PROJECT_CONFIG_PATH = '.claude/review-loop.json';
 
+/** レビュアー。名前は呼び出す CLI（agy は Gemini 以外のモデルでも動くので、モデル名ではなく CLI 名にする） */
+export const REVIEWER_IDS = ['codex', 'agy'] as const;
+export type ReviewerId = (typeof REVIEWER_IDS)[number];
+
+/** Codex の推論の強さ（`model_reasoning_effort`） */
 export const REASONING_EFFORTS = [
 	'none',
 	'minimal',
@@ -21,6 +26,10 @@ export const REASONING_EFFORTS = [
 	'xhigh',
 ] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
+/** agy（Antigravity CLI）の `--effort` */
+export const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type AgyEffort = (typeof AGY_EFFORTS)[number];
 
 /** conventionFiles が null のとき、リポジトリにあれば規約として読ませるファイル */
 export const DEFAULT_CONVENTION_FILES = [
@@ -44,16 +53,41 @@ const RepoRelativePathSchema = v.pipe(
 
 const NonEmptyStringSchema = v.pipe(v.string(), v.minLength(1));
 
-export const ReviewLoopConfigSchema = v.object({
+export const CodexConfigSchema = v.strictObject({
 	/** Codex のモデル。null なら `~/.codex/config.toml` の既定 */
 	model: v.nullable(NonEmptyStringSchema),
 	/** 推論の強さ。null なら Codex の既定 */
 	reasoningEffort: v.nullable(v.picklist(REASONING_EFFORTS)),
-	/** Codex へ出すレビューの回数の上限。達したら止めて依頼者の判断を仰ぐ */
+});
+export type CodexConfig = v.InferOutput<typeof CodexConfigSchema>;
+
+export const AgyConfigSchema = v.strictObject({
+	/** agy のモデル（`agy models` の ID）。null なら agy の設定の既定 */
+	model: v.nullable(NonEmptyStringSchema),
+	/** 推論の強さ。null なら agy の既定 */
+	effort: v.nullable(v.picklist(AGY_EFFORTS)),
+});
+export type AgyConfig = v.InferOutput<typeof AgyConfigSchema>;
+
+const ReviewersSchema = v.pipe(
+	v.array(v.picklist(REVIEWER_IDS)),
+	v.minLength(1, 'レビュアーを 1 つ以上指定してください'),
+	v.check(
+		(ids) => new Set(ids).size === ids.length,
+		'同じレビュアーが重複しています',
+	),
+);
+
+export const ReviewLoopConfigSchema = v.object({
+	/** レビューに使うレビュアー。複数なら同じ依頼文で並列に動かし、所見を 1 つの一覧にまとめる */
+	reviewers: ReviewersSchema,
+	codex: CodexConfigSchema,
+	agy: AgyConfigSchema,
+	/** レビューを出す回数の上限。達したら止めて依頼者の判断を仰ぐ */
 	maxRounds: v.pipe(v.number(), v.integer(), v.minValue(1)),
 	/** true なら finish-run が確認を挟まずにコミットする */
 	autoCommit: v.boolean(),
-	/** 1 回のレビューの打ち切り時間 */
+	/** 1 回のレビューの打ち切り時間（レビュアーごと） */
 	timeoutMinutes: v.pipe(v.number(), v.integer(), v.minValue(1)),
 	/** 実装側とレビュアーが従う規約ファイル。null なら DEFAULT_CONVENTION_FILES のうち、あるものを使う */
 	conventionFiles: v.nullable(v.array(RepoRelativePathSchema)),
@@ -69,8 +103,9 @@ export const ReviewLoopConfigSchema = v.object({
 export type ReviewLoopConfig = v.InferOutput<typeof ReviewLoopConfigSchema>;
 
 export const DEFAULT_CONFIG: ReviewLoopConfig = {
-	model: null,
-	reasoningEffort: null,
+	reviewers: ['codex'],
+	codex: { model: null, reasoningEffort: null },
+	agy: { model: null, effort: null },
 	maxRounds: 5,
 	autoCommit: false,
 	timeoutMinutes: 30,
@@ -81,13 +116,34 @@ export const DEFAULT_CONFIG: ReviewLoopConfig = {
 	checkPushAfterCommit: false,
 };
 
-/** 設定ファイルの形。項目はすべて任意で、知らない項目は書き間違いとして拒否する */
+/**
+ * 設定ファイルの形。項目はすべて任意で、知らない項目は書き間違いとして拒否する。
+ * トップレベルの `model` / `reasoningEffort` は、レビュアーが Codex だけだった頃の書き方で、`codex.*` の別名として受け付ける。
+ */
 export const ProjectConfigFileSchema = v.strictObject({
 	$schema: v.optional(v.string()),
-	...v.partial(ReviewLoopConfigSchema).entries,
+	model: v.optional(CodexConfigSchema.entries.model),
+	reasoningEffort: v.optional(CodexConfigSchema.entries.reasoningEffort),
+	reviewers: v.optional(ReviewersSchema),
+	codex: v.optional(v.partial(CodexConfigSchema)),
+	agy: v.optional(v.partial(AgyConfigSchema)),
+	...v.partial(
+		v.omit(ReviewLoopConfigSchema, ['reviewers', 'codex', 'agy']),
+	).entries,
 });
 
-export type ConfigOverrides = Partial<ReviewLoopConfig>;
+/** start-run などの引数での上書き。undefined の項目は上書きしない */
+export type ConfigOverrides = Partial<
+	Omit<ReviewLoopConfig, 'codex' | 'agy'>
+> & {
+	codex?: Partial<CodexConfig>;
+	agy?: Partial<AgyConfig>;
+};
+
+const definedEntries = <T extends object>(value: T | undefined): Partial<T> =>
+	Object.fromEntries(
+		Object.entries(value ?? {}).filter(([, item]) => item !== undefined),
+	) as Partial<T>;
 
 /** 既定値に設定ファイルの値と CLI の上書きを重ねて検証する。undefined の上書きは無視する */
 export const applyConfigOverrides = (
@@ -101,14 +157,38 @@ export const applyConfigOverrides = (
 			`${PROJECT_CONFIG_PATH} の形式が不正です: ${parsedFile.success ? 'JSON のオブジェクトにしてください' : formatIssues(parsedFile.issues)}`,
 		);
 	}
-	const { $schema: _, ...fromFile } = parsedFile.output;
-	const defined = Object.fromEntries(
-		Object.entries(overrides).filter(([, value]) => value !== undefined),
-	);
+	const {
+		$schema: _,
+		model,
+		reasoningEffort,
+		codex: fileCodex,
+		agy: fileAgy,
+		...fromFile
+	} = parsedFile.output;
+	if (
+		(model !== undefined && fileCodex?.model !== undefined) ||
+		(reasoningEffort !== undefined && fileCodex?.reasoningEffort !== undefined)
+	) {
+		throw new Error(
+			`${PROJECT_CONFIG_PATH} の形式が不正です: トップレベルの model / reasoningEffort は codex.model / codex.reasoningEffort の古い書き方です。どちらか一方にしてください`,
+		);
+	}
+	const { codex: overrideCodex, agy: overrideAgy, ...rest } = overrides;
 	const result = v.safeParse(ReviewLoopConfigSchema, {
 		...DEFAULT_CONFIG,
 		...fromFile,
-		...defined,
+		...definedEntries(rest),
+		codex: {
+			...DEFAULT_CONFIG.codex,
+			...definedEntries({ model, reasoningEffort }),
+			...definedEntries(fileCodex),
+			...definedEntries(overrideCodex),
+		},
+		agy: {
+			...DEFAULT_CONFIG.agy,
+			...definedEntries(fileAgy),
+			...definedEntries(overrideAgy),
+		},
 	});
 	if (!result.success) {
 		throw new Error(
@@ -116,6 +196,23 @@ export const applyConfigOverrides = (
 		);
 	}
 	return result.output;
+};
+
+/**
+ * 状態ファイルに保存された設定を今の形にする。レビュアーが Codex だけだった頃の Run は
+ * トップレベルに `model` / `reasoningEffort` を持ち、`reviewers` などが無い。
+ */
+export const migrateStoredConfig = (raw: unknown): unknown => {
+	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
+	const record = raw as Record<string, unknown>;
+	if ('reviewers' in record || 'codex' in record) return raw;
+	const { model = null, reasoningEffort = null, ...rest } = record;
+	return {
+		...rest,
+		reviewers: DEFAULT_CONFIG.reviewers,
+		codex: { model, reasoningEffort },
+		agy: DEFAULT_CONFIG.agy,
+	};
 };
 
 export const loadConfig = async (
@@ -149,9 +246,34 @@ export const resolveConventionFiles = async (
 	return found;
 };
 
+/** レビュアーの表示名 */
+export const REVIEWER_LABELS: Record<ReviewerId, string> = {
+	codex: 'Codex',
+	agy: 'agy',
+};
+
+/** 「Codex（モデル 既定 / effort high）」の形 */
+/** レビュアーのモデルと effort。null はその CLI の既定 */
+export const reviewerSettings = (
+	config: Pick<ReviewLoopConfig, 'codex' | 'agy'>,
+	id: ReviewerId,
+): { model: string | null; effort: string | null } =>
+	id === 'codex'
+		? { model: config.codex.model, effort: config.codex.reasoningEffort }
+		: { model: config.agy.model, effort: config.agy.effort };
+
+export const describeReviewerConfig = (
+	config: Pick<ReviewLoopConfig, 'codex' | 'agy'>,
+	id: ReviewerId,
+): string => {
+	const { model, effort } = reviewerSettings(config, id);
+	return `${REVIEWER_LABELS[id]}（モデル ${model ?? '既定'} / effort ${effort ?? '既定'}）`;
+};
+
 /** 依頼者・LLM に見せる設定の要約 */
 export const describeConfig = (config: ReviewLoopConfig): string[] => [
-	`- 設定: モデル ${config.model ?? 'Codex 既定'} / effort ${config.reasoningEffort ?? 'Codex 既定'} / 最大 ${config.maxRounds} ラウンド / autoCommit ${config.autoCommit} / 打ち切り ${config.timeoutMinutes} 分`,
+	`- レビュアー: ${config.reviewers.map((id) => describeReviewerConfig(config, id)).join('、')}`,
+	`- 設定: 最大 ${config.maxRounds} ラウンド / autoCommit ${config.autoCommit} / 打ち切り ${config.timeoutMinutes} 分`,
 	`- lint: ${config.lintCommand ?? '未設定（規約ファイルに従う）'} / テスト: ${config.testCommand ?? '未設定（規約ファイルに従う）'}`,
 	`- 範囲外の記録先: ${config.outOfScopeFile}`,
 ];

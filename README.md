@@ -1,6 +1,6 @@
 # review-loop
 
-Claude Code が実装し、Codex CLI がレビューし、Claude Code が所見を精査して直す、という往復を、対応すべき指摘が無くなるまで自動で続ける Claude Code プラグイン。最後にコミットメッセージを書き、確認を取ってコミットする（設定で自動コミットにもできる）。Stop フックで、ループの途中で Claude がターンを終えないようにする。
+Claude Code が実装し、Codex CLI と agy（Antigravity CLI。Gemini など）のどちらか、または両方がレビューし、Claude Code が所見を精査して直す、という往復を、対応すべき指摘が無くなるまで自動で続ける Claude Code プラグイン。最後にコミットメッセージを書き、確認を取ってコミットする（設定で自動コミットにもできる）。Stop フックで、ループの途中で Claude がターンを終えないようにする。
 
 このリポジトリ自体が Claude Code のマーケットプレイスになっている（[openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) と同じ形）。文書・出力はすべて日本語。
 
@@ -10,15 +10,17 @@ Claude Code が実装し、Codex CLI がレビューし、Claude Code が所見�
 | --- | --- | --- |
 | スキル | `review-loop:review-loop` | ループ全体の手順。`/review-loop:review-loop <依頼>` か「レビューループで〜」で使う |
 | スキル | `review-loop:write-review-request` | 変更の意図・検証状況をまとめたレビュー依頼書を書く。単体でも使える |
-| スキル | `review-loop:perform-code-review` | レビュアー側の手順・観点・重大度。review-loop では本文が Codex へのレビュー依頼に埋め込まれる。単体でも使える |
-| スキル | `review-loop:doctor` | 導入の診断（Bun・Codex・git・設定・権限の allow・lint とテスト・残った Run）と試運転の案内。`/review-loop:doctor` で使う |
+| スキル | `review-loop:perform-code-review` | レビュアー側の手順・観点・重大度。review-loop では本文がレビュアーへのレビュー依頼に埋め込まれる。単体でも使える |
+| スキル | `review-loop:doctor` | 導入の診断（Bun・有効なレビュアーの CLI とログイン・git・設定・権限の allow・lint とテスト・残った Run）と試運転の案内。`/review-loop:doctor` で使う |
 | フック | Stop | Run が途中のままターンを終えようとしたら、次の工程を示して続行させる |
-| script | `dist/*.mjs` | 工程の進行・スナップショット・Codex の呼び出し・対応表の検証・コミット。Bun で動く 1 ファイルずつの ESM（依存も同梱） |
+| script | `dist/*.mjs` | 工程の進行・スナップショット・レビュアーの呼び出し・対応表の検証・コミット。Bun で動く 1 ファイルずつの ESM（依存も同梱） |
 
 ## 前提
 
 - [Bun](https://bun.sh) 1.3 以上（`bun` が PATH にあること。Stop フックも `bun` で動く）
-- [Codex CLI](https://github.com/openai/codex)（`codex` が PATH にあり、`codex login` 済み）
+- 設定で有効にしたレビュアーの CLI（既定は Codex だけ）
+  - [Codex CLI](https://github.com/openai/codex)（`codex` が PATH にあり、`codex login` 済み）
+  - agy を使うなら [Antigravity CLI](https://antigravity.google/)（`agy` が PATH にあり、端末で `agy` を一度対話で起動してログイン済み）。[agy をレビュアーにする](#agyantigravity-cliをレビュアーにする)も読む
 - git リポジトリの中で使う
 
 Node.js や `node_modules` は利用先には要らない。
@@ -74,8 +76,9 @@ script はプラグインのキャッシュ（`~/.claude/plugins/cache/review-lo
 
 ```json
 {
-	"model": null,
-	"reasoningEffort": "high",
+	"reviewers": ["codex", "agy"],
+	"codex": { "model": null, "reasoningEffort": "high" },
+	"agy": { "model": "gemini-4-neon-high", "effort": null },
 	"maxRounds": 5,
 	"autoCommit": false,
 	"timeoutMinutes": 30,
@@ -89,17 +92,22 @@ script はプラグインのキャッシュ（`~/.claude/plugins/cache/review-lo
 
 | 項目 | 既定値 | 意味 |
 | --- | --- | --- |
-| `model` | `null` | Codex のモデル。`null` は `~/.codex/config.toml` の既定 |
-| `reasoningEffort` | `null` | `none` / `minimal` / `low` / `medium` / `high` / `xhigh`。`null` は Codex の既定 |
-| `maxRounds` | `5` | Codex へ出すレビューの回数の上限。達したら止めて判断を仰ぐ |
+| `reviewers` | `["codex"]` | レビュアー。`["codex"]`（Codex だけ）/ `["agy"]`（agy だけ）/ `["codex", "agy"]`（両方。並列に動かし、所見を 1 つの一覧にまとめる） |
+| `codex.model` | `null` | Codex のモデル。`null` は `~/.codex/config.toml` の既定 |
+| `codex.reasoningEffort` | `null` | `none` / `minimal` / `low` / `medium` / `high` / `xhigh`。`null` は Codex の既定 |
+| `agy.model` | `null` | agy のモデル（`agy models` で出る ID。例 `gemini-4-neon-high`）。`null` は agy の設定の既定 |
+| `agy.effort` | `null` | `low` / `medium` / `high` / `xhigh` / `max`。`null` は agy の既定 |
+| `maxRounds` | `5` | レビューを出す回数の上限。達したら止めて判断を仰ぐ |
 | `autoCommit` | `false` | `true` なら確認を挟まずにコミットする |
-| `timeoutMinutes` | `30` | 1 回のレビューの打ち切り時間 |
+| `timeoutMinutes` | `30` | 1 回のレビューの打ち切り時間（レビュアーごと） |
 | `conventionFiles` | `null` | 実装側とレビュアーが従う規約ファイル。`null` は `AGENTS.md`・`CLAUDE.md`・`.claude/CLAUDE.md` のうち、あるもの |
 | `outOfScopeFile` | `"docs/out-of-scope-todo.md"` | 範囲外の問題の記録先。無ければ最初の記録のときに雛形から作られる |
-| `lintCommand` / `testCommand` | `null` | 実装と修正のあとに通すコマンド。`null` は規約ファイルの決まりに従う。Codex への依頼文にも載る |
+| `lintCommand` / `testCommand` | `null` | 実装と修正のあとに通すコマンド。`null` は規約ファイルの決まりに従う。レビュアーへの依頼文にも載る |
 | `checkPushAfterCommit` | `false` | `true` ならコミット後に upstream が HEAD と一致するか（post-commit フックなどで push されたか）を報告する |
 
-`model`・`reasoningEffort`・`maxRounds`・`autoCommit`・`timeoutMinutes` は、依頼文の `--model` などで Run ごとに上書きできる。設定は Run の開始時に読み、状態ファイルに保存するので、途中で設定ファイルを書き換えても進行中の Run には効かない。
+トップレベルの `model` / `reasoningEffort` は、レビュアーが Codex だけだった頃の書き方で、`codex.model` / `codex.reasoningEffort` と同じ意味になる（両方に書くとエラー）。
+
+`reviewers`・Codex のモデルと effort（`--model` / `--effort`）・agy のモデルと effort（`--agy-model` / `--agy-effort`）・`maxRounds`・`autoCommit`・`timeoutMinutes` は、依頼文の `--reviewers codex,agy` などで Run ごとに上書きできる。設定は Run の開始時に読み、状態ファイルに保存するので、途中で設定ファイルを書き換えても進行中の Run には効かない。
 
 範囲外の記録先は、1 件 1 行の Markdown の表で、`| OOS-<連番> |` で始まる行の「発見元」の欄に `review-loop <Run ID> <所見 ID>` を書く形（雛形に記入の決まりがある）。この形の行があれば、既存のファイルもそのまま使える。
 
@@ -109,7 +117,7 @@ script はプラグインのキャッシュ（`~/.claude/plugins/cache/review-lo
 /review-loop:doctor
 ```
 
-Bun のバージョン・Codex CLI とログイン・git（HEAD があるか）・設定ファイル・権限の allow・lint とテストのコマンド・残った Run を確かめ、`[OK]` / `[注意]` / `[NG]` で一覧にする（Codex にレビューは出さない）。`--run-commands` を付けると `lintCommand`・`testCommand` を実際に実行して確かめる。script を直接 `bun <dist の場所>/doctor.mjs` で実行してもよく、NG があれば終了コード 1。
+Bun のバージョン・有効なレビュアーの CLI とログイン（agy は利用枠の残りも）・git（HEAD があるか）・設定ファイル・権限の allow・lint とテストのコマンド・残った Run を確かめ、`[OK]` / `[注意]` / `[NG]` で一覧にする（レビュアーにレビューは出さない）。`--run-commands` を付けると `lintCommand`・`testCommand` を実際に実行して確かめる。script を直接 `bun <dist の場所>/doctor.mjs` で実行してもよく、NG があれば終了コード 1。
 
 Stop フックが効くか、ループの途中で権限の確認が出ないかは、Claude Code の中で回さないと確かめられない。NG が無ければ、doctor スキルが使い捨てのリポジトリでの試運転（`--effort low --max-rounds 2`）を案内する。
 
@@ -117,7 +125,7 @@ Stop フックが効くか、ループの途中で権限の確認が出ないか
 
 `--scope project` で入れたリポジトリには、`.claude/settings.json` の `enabledPlugins`（`"review-loop@review-loop": true`）と、手順 2〜4 の allow・`.gitignore`・`.claude/review-loop.json` が入っている。ただしプラグイン本体は入っておらず、クローンしただけでは使えない（有効の設定はあるが、本体が各自の `~/.claude/plugins/cache/` に無い）。クローンした人がやるのは次の 3 つだけ。
 
-1. 「前提」の Bun と Codex CLI を入れ、`codex login` する
+1. 「前提」の Bun と、設定で有効なレビュアーの CLI（Codex CLI・agy）を入れてログインする
 2. マーケットプレイスを追加し（各自のユーザー設定に入る）、そのリポジトリのディレクトリで project スコープでインストールする
 
    ```bash
@@ -162,12 +170,24 @@ claude plugin update review-loop@review-loop --scope project
 1. `start-run` が Run を始める（`.tmp/review-loop/<Run ID>/state.json`）
 2. Claude が実装し、テストと lint を通す
 3. `write-review-request` で依頼書を書く（1 回目だけ）
-4. `request-review` が作業ツリーをスナップショットし、Codex（`codex exec -s read-only`）にレビューさせる。2 回目以降は前回のスナップショットからの差分と前回の対応表を渡す
+4. `request-review` が作業ツリーをスナップショットし、設定のレビュアーにレビューさせる（Codex は `codex exec -s read-only`、agy は使い捨てのクローンで `agy -p`。両方なら並列）。2 回目以降は前回のスナップショットからの差分と前回の対応表を渡す。1 人でも失敗したら止まり、再実行では失敗したレビュアーだけが動く
 5. Claude が所見を現物で確かめ、対応（addressed）・却下（rejected）・範囲外（out_of_scope）の対応表を書く。`record-dispositions` が検証する
 6. addressed があれば直して 4 へ戻る。無ければ 7 へ
 7. コミットメッセージを書き、`finish-run` がレビュー済みの内容と作業ツリーが同じことを確かめて確認待ちにする。承認後にコミットする
 
 詳しい手順は [skills/review-loop/SKILL.md](plugins/review-loop/skills/review-loop/SKILL.md)。
+
+## agy（Antigravity CLI）をレビュアーにする
+
+`.claude/review-loop.json` の `reviewers` に `"agy"` を入れると、Antigravity CLI（`agy`）にもレビューさせる。
+
+- **規約**（2026-12-03 時点）: 改造していない `agy` をヘッドレス（`agy -p`）で別のハーネスから呼ぶことは、Antigravity の規約と FAQ が認めている（[FAQ](https://antigravity.google/docs/faq/)・[Additional Terms](https://antigravity.google/terms)）。このプラグインは `agy` を子プロセスとして起動するだけで、認証情報（OAuth トークンなど）には触れない。1 人分の利用枠をチームで共有するような使い方は規約で禁じられているので、各自のアカウントでログインする。
+- **送ったコードの扱い**: 規約の第 5 条で、送った内容（レビュー対象のコード）は Google の研究・改善に使われ、人が目を通すこともあるとされている。社外秘のリポジトリで使う前に、Antigravity の設定で使われないようにする（オプトアウト）か、使ってよいかを確かめる。
+- **利用枠**: レビューのたびに利用枠を消費する。`/review-loop:doctor` が `agy usage` で残りを確かめ、少なければ注意を出す。枠が切れたなどで agy が失敗し続けるときは、依頼者の判断でそのラウンドだけ `--skip-reviewer agy` で Codex だけで進められる。
+- **読み取り専用の代わり**: agy には Codex の `-s read-only` に当たるモードが無い（plan モードは計画の前置きだけを返して止まる）。そこで、一時ディレクトリに `git clone --shared --no-checkout` で独立したコピーを作り（オブジェクトは元のリポジトリを読むだけ。remote は消し、git フックは動かさない）、HEAD を元と同じコミットにしてレビュー対象のスナップショットを展開し、その中で `agy --sandbox` を動かす。agy がファイルを書き換えたり `git branch`・`git stash`・`git config` を実行したりしても、変わるのはコピーだけで、終わったらコピーごと消す（`git worktree` は `.git` を共有するので、これらが元のリポジトリに届いてしまう。2026-12-03 に実測）。レビューの前後で作業ツリーが変わっていないことも確かめる。`.gitignore` で無視されたファイル（`node_modules` など）はコピーに無いので、agy はテストを実行できないことが多い。`request-review` が途中で強制終了されると、一時ディレクトリ（`$TMPDIR/review-loop-copy-*`）が残ることがある（消してよい）。
+- **失敗の判定**: agy は許可されていない操作を試みるとそこでレビューを終え、終了コード 0 のまま空の応答を返すことがある。構造化された最終応答（`--json-schema` の結果）が無いか、拒否された操作があれば（途中で打ち切られた不完全なレビューかもしれない）失敗として扱い、拒否された操作と実行したコマンドを `.tmp/review-loop/<run>/<ラウンド>.agy.log` に残す。
+- **モデル**: `agy.model` が `null` だと、agy の設定（`~/.gemini/antigravity-cli/settings.json` の `model`）の既定で動く。軽いモデルが既定になっていることがあるので、レビューに使うモデルは `agy.model` で決めておくとよい（`agy models` で一覧が出る）。
+- **会話履歴**: agy には Codex の `--ephemeral` に当たるものが無く、レビューのたびに agy の会話履歴が 1 件ずつ残る。
 
 ## 自作スキルだけを他のエージェントで使う
 
@@ -206,7 +226,7 @@ bun install
 bun run check
 ```
 
-`check` は `plugin.json` と `marketplace.json` の `version` が一致しているかを確かめたうえで型検査・テスト・ビルドを行い、ビルド結果がコミット済みの `dist/` と同じことまで確かめる。ソースは `src/`（`bin/` が各 script の入口、`commands/` が各コマンド、`lib/` が共通部分）、Codex に渡す文面とスキーマは `src/assets/`。`src/e2e.test.ts` はビルド済みの `dist/` を Bun で実行し、偽の `codex` で 1 往復を通す。
+`check` は `plugin.json` と `marketplace.json` の `version` が一致しているかを確かめたうえで型検査・テスト・ビルドを行い、ビルド結果がコミット済みの `dist/` と同じことまで確かめる。ソースは `src/`（`bin/` が各 script の入口、`commands/` が各コマンド、`lib/` が共通部分）、レビュアーに渡す文面とスキーマは `src/assets/`、レビュアーごとの呼び出しは `src/lib/reviewers/`。`src/e2e.test.ts` はビルド済みの `dist/` を Bun で実行し、偽の `codex` で 1 往復を、偽の `codex` と `agy` で 2 人でのレビュー（1 人の失敗と再実行）を通す。
 
 手元のリポジトリをマーケットプレイスとして試すには:
 

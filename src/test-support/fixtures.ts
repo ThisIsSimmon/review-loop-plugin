@@ -14,7 +14,7 @@ export const makeRunState = (overrides: Partial<RunState> = {}): RunState => ({
 	config: DEFAULT_CONFIG,
 	paused: false,
 	sessionId: null,
-	reviewPid: null,
+	reviewPids: {},
 	commitSha: null,
 	lastError: null,
 	...overrides,

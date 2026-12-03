@@ -1,6 +1,6 @@
 {
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
-	"title": "review-loop Codex review result",
+	"title": "review-loop reviewer result",
 	"type": "object",
 	"additionalProperties": false,
 	"required": ["verdict", "summary", "findings", "tests_run", "unverified"],

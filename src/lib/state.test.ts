@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as v from 'valibot';
 import { makeRunState } from '../test-support/fixtures';
 import {
 	buildRunId,
@@ -16,6 +17,8 @@ import {
 	STATE_FILE_NAME,
 	writePausedRunState,
 	writeRunState,
+	parseReviewerList,
+	RunStateSchema,
 } from './state';
 
 const makeState = (overrides: Partial<RunState> = {}): RunState =>
@@ -144,5 +147,34 @@ describe('状態ファイルの読み書き', () => {
 		await writeFile(join(dir, '.gitignore'), '*\n!keep\n');
 		await ensureWorkDir(dir);
 		expect(await readFile(join(dir, '.gitignore'), 'utf8')).toBe('*\n!keep\n');
+	});
+});
+
+describe('古い形の状態ファイル', () => {
+	test('レビュアーが Codex だけだった頃の Run（reviewPid・トップレベルの model）を今の形で読む', () => {
+		const { reviewPids: _, config, ...current } = makeRunState();
+		const { reviewers: __, codex: ___, agy: ____, ...restConfig } = config;
+		const legacy = {
+			...current,
+			reviewPid: 12345,
+			config: { ...restConfig, model: 'gpt-5.5', reasoningEffort: 'high' },
+		};
+		const state = v.parse(RunStateSchema, legacy);
+		expect(state.reviewPids).toEqual({ codex: 12345 });
+		expect(state.config.reviewers).toEqual(['codex']);
+		expect(state.config.codex).toEqual({ model: 'gpt-5.5', reasoningEffort: 'high' });
+		expect(v.parse(RunStateSchema, { ...legacy, reviewPid: null }).reviewPids).toEqual({});
+		// 今の形はそのまま
+		expect(v.parse(RunStateSchema, makeRunState())).toEqual(makeRunState());
+	});
+});
+
+describe('parseReviewerList', () => {
+	test('カンマ区切りのレビュアーを読み、知らない名前は拒否する', () => {
+		expect(parseReviewerList(undefined)).toBeUndefined();
+		expect(parseReviewerList('codex, agy')).toEqual(['codex', 'agy']);
+		expect(() => parseReviewerList('codex,gemini')).toThrow(
+			'--reviewers は codex | agy のいずれか',
+		);
 	});
 });

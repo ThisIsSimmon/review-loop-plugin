@@ -9,7 +9,10 @@ describe('buildInitialState', () => {
 			runId: '2026-10-16.183005',
 			task: 'テスト',
 			baseCommit: 'a'.repeat(40),
-			config: { ...DEFAULT_CONFIG, reasoningEffort: 'high' },
+			config: {
+				...DEFAULT_CONFIG,
+				codex: { model: null, reasoningEffort: 'high' },
+			},
 			sessionId: 'session-a',
 			now,
 		});

@@ -1,6 +1,6 @@
 /**
- * 導入の診断。review-loop を回す前提（Bun・Codex CLI・git・設定・権限の allow・lint とテスト・残った Run）を確かめて一覧にする。
- * Codex にレビューは出さない。Stop フックが効くか・ループ中に権限の確認が出ないかは Claude Code の中で回さないと
+ * 導入の診断。review-loop を回す前提（Bun・設定で有効なレビュアーの CLI とログイン・git・設定・権限の allow・lint とテスト・
+ * 残った Run）を確かめて一覧にする。レビュアーにレビューは出さない。Stop フックが効くか・ループ中に権限の確認が出ないかは Claude Code の中で回さないと
  * 確かめられないので、それは doctor スキルが案内する試運転に任せる。
  *
  *   bun dist/doctor.mjs [--run-commands]
@@ -10,9 +10,11 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
+	DEFAULT_CONFIG,
 	describeConfig,
 	loadConfig,
 	PROJECT_CONFIG_PATH,
+	type ReviewerId,
 	type ReviewLoopConfig,
 } from '../lib/config';
 import { readTextIfExists } from '../lib/fs';
@@ -157,6 +159,79 @@ export const checkCodex = async (cwd: string): Promise<CheckResult[]> => {
 					hint: 'codex login を実行する',
 				},
 	];
+};
+
+/** `agy usage` の「残り」がこの割合を下回ったら注意にする */
+export const AGY_LOW_QUOTA_PERCENT = 10;
+
+/** `agy usage` の出力（タブ区切りで「モデル群・枠・残り %・リセット時刻」）から、残りの少ない枠を拾う */
+export const findLowAgyQuotas = (usage: string): string[] =>
+	usage
+		.split('\n')
+		.map((line) => line.split('\t').map((cell) => cell.trim()))
+		.filter((cells) => {
+			const percent = /^(\d+)%$/.exec(cells[2] ?? '');
+			return percent !== null && Number(percent[1]) < AGY_LOW_QUOTA_PERCENT;
+		})
+		.map((cells) => `${cells[0]} の ${cells[1]}: ${cells[2]}（リセット ${cells[3] ?? '不明'}）`);
+
+export const checkAgy = async (cwd: string): Promise<CheckResult[]> => {
+	let version: string;
+	try {
+		const result = await runProcess('agy', ['--version'], { cwd });
+		if (result.exitCode !== 0) {
+			const output = `${result.stdout}${result.stderr}`.trim();
+			return [
+				{
+					label: 'agy（Antigravity CLI）',
+					status: 'fail',
+					detail: `agy --version が失敗しました（exit ${result.exitCode}）${output ? `: ${output}` : ''}`,
+					hint: 'agy update で更新するか入れ直す',
+				},
+			];
+		}
+		version = result.stdout.trim();
+	} catch {
+		return [
+			{
+				label: 'agy（Antigravity CLI）',
+				status: 'fail',
+				detail: 'agy が PATH にありません',
+				hint: 'https://antigravity.google/ の手順で Antigravity CLI を入れる',
+			},
+		];
+	}
+	const usage = await runProcess('agy', ['usage'], { cwd });
+	const usageText = `${usage.stdout}${usage.stderr}`.trim();
+	const results: CheckResult[] = [
+		{ label: 'agy（Antigravity CLI）', status: 'ok', detail: version },
+	];
+	if (usage.exitCode !== 0) {
+		results.push({
+			label: 'agy のログインと利用枠',
+			status: 'fail',
+			detail: usageText || `agy usage が失敗しました（exit ${usage.exitCode}）`,
+			hint: '端末で agy を一度対話で起動してログインする（ヘッドレスの agy -p は保存済みのログインを使う）',
+		});
+		return results;
+	}
+	const low = findLowAgyQuotas(usage.stdout);
+	results.push(
+		low.length > 0
+			? {
+					label: 'agy のログインと利用枠',
+					status: 'warn',
+					detail: [`残りが ${AGY_LOW_QUOTA_PERCENT}% を下回っている枠があります`, ...low].join('\n'),
+					hint: 'リセットを待つか、そのラウンドだけ依頼者の判断で --skip-reviewer agy を使う',
+				}
+			: { label: 'agy のログインと利用枠', status: 'ok', detail: 'ログイン済み' },
+	);
+	return results;
+};
+
+const REVIEWER_CHECKS: Record<ReviewerId, (cwd: string) => Promise<CheckResult[]>> = {
+	codex: checkCodex,
+	agy: checkAgy,
 };
 
 const checkHead = async (root: string): Promise<CheckResult> => {
@@ -340,9 +415,13 @@ export const main = async (args: readonly string[]): Promise<void> => {
 		usage: `Usage: ${scriptCommand('doctor')} [--run-commands]`,
 	});
 	const cwd = process.cwd();
-	const results: CheckResult[] = [checkBun(), ...(await checkCodex(cwd))];
+	const results: CheckResult[] = [checkBun()];
 	const root = await findRepoRoot(cwd);
-	if (root === null) {
+	const configCheck = root === null ? null : await checkConfig(root);
+	// 設定が読めないときは既定のレビュアーを確かめる（設定の NG は別の行で出る）
+	const reviewers = configCheck?.config?.reviewers ?? DEFAULT_CONFIG.reviewers;
+	for (const id of reviewers) results.push(...(await REVIEWER_CHECKS[id](cwd)));
+	if (root === null || configCheck === null) {
 		results.push({
 			label: 'git',
 			status: 'fail',
@@ -351,7 +430,7 @@ export const main = async (args: readonly string[]): Promise<void> => {
 		});
 	} else {
 		results.push(await checkHead(root));
-		const { result, config } = await checkConfig(root);
+		const { result, config } = configCheck;
 		results.push(result, await checkAllowRule(root));
 		if (config !== null) {
 			const run = switches.has('--run-commands');

@@ -4,7 +4,7 @@
  *
  * - 標準入力: Claude Code が渡す JSON。`cwd` のリポジトリの `.tmp/review-loop/` を見る（git リポジトリの外なら何もしない）。
  *   `session_id` が Run を始めたセッション（CLAUDE_CODE_SESSION_ID）と違えば別セッションの Run なので見張らない。
- *   `background_tasks` に実行中のものがあれば（Codex のレビューをバックグラウンドで待っている間）止めてよい
+ *   `background_tasks` に実行中のものがあれば（レビューをバックグラウンドで待っている間）止めてよい
  * - 標準出力: 続行させるときだけ `{"decision":"block","reason":...}`。それ以外は何も出さない（= 止めてよい）
  * - フック自身の失敗は stderr に書いて終了コード 0 にする（フックの不具合でセッションを縛らない）
  * - 24 時間更新の無い Run は見張らない（昔の Run の残骸で止まらないようにする）
@@ -70,7 +70,7 @@ export const renderNextStep = (state: RunState): string => {
 		case 'implementing':
 			return `実装とテストを終えたら、write-review-request スキルを --out ${runFileDisplayPath(run, roundFileName(1, 'request.md'))} で実行し、${scriptCommand('request-review')} --run ${run} をバックグラウンドで実行する`;
 		case 'reviewing':
-			return `request-review の完了を待つ。失敗していれば ${runFileDisplayPath(run, roundFileName(state.round + 1, 'codex.log'))} を見て、同じコマンドで再実行するか依頼者に報告する`;
+			return `request-review の完了を待つ。失敗していれば ${runFileDisplayPath(run, roundFileName(state.round + 1, '<レビュアー>.log'))} を見て、同じコマンドで再実行するか依頼者に報告する`;
 		case 'triaging':
 			return `所見を現物で検証して対応表 ${runFileDisplayPath(run, roundFileName(state.round, 'dispositions.json'))} を書き、${scriptCommand('record-dispositions')} --run ${run} を実行する`;
 		case 'fixing':

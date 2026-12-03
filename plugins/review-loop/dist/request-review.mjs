@@ -1,12 +1,12 @@
 // @bun
 // src/commands/request-review.ts
 import { access } from "fs/promises";
-import { join as join4 } from "path";
+import { join as join5 } from "path";
 
 // plugins/review-loop/skills/perform-code-review/SKILL.md
 var SKILL_default = `---
 name: perform-code-review
-description: \u30EC\u30D3\u30E5\u30A2\u30FC\u5074\u306E\u624B\u9806\u3002\u4F9D\u983C\u66F8\u3068\u30EC\u30D3\u30E5\u30FC\u5BFE\u8C61\uFF08\u30B3\u30DF\u30C3\u30C8\u7BC4\u56F2\u30FB\u30C4\u30EA\u30FC \u30B9\u30CA\u30C3\u30D7\u30B7\u30E7\u30C3\u30C8\u30FB\u4F5C\u696D\u30C4\u30EA\u30FC\uFF09\u3092\u53D7\u3051\u53D6\u308A\u3001\u8AAD\u307F\u53D6\u308A\u5C02\u7528\u3067\u5909\u66F4\u3092\u7CBE\u67FB\u3057\u3066\u3001\u91CD\u5927\u5EA6\u3068\u6839\u62E0\u306E\u51FA\u6240\u3092\u4ED8\u3051\u305F\u6240\u898B\u3092\u8FD4\u3059\u3002\u4EBA\u3084\u30B5\u30D6\u30A8\u30FC\u30B8\u30A7\u30F3\u30C8\u304B\u3089\u306E\u30EC\u30D3\u30E5\u30FC\u4F9D\u983C\u306B\u4F7F\u3046\u3002review-loop \u3067\u306F\u3001\u3053\u306E\u672C\u6587\u304C Codex \u3078\u306E\u30EC\u30D3\u30E5\u30FC\u4F9D\u983C\u306B\u57CB\u3081\u8FBC\u307E\u308C\u308B\u3002\u4F9D\u983C\u66F8\u306E\u4F5C\u6210\u306F write-review-request\u3002
+description: \u30EC\u30D3\u30E5\u30A2\u30FC\u5074\u306E\u624B\u9806\u3002\u4F9D\u983C\u66F8\u3068\u30EC\u30D3\u30E5\u30FC\u5BFE\u8C61\uFF08\u30B3\u30DF\u30C3\u30C8\u7BC4\u56F2\u30FB\u30C4\u30EA\u30FC \u30B9\u30CA\u30C3\u30D7\u30B7\u30E7\u30C3\u30C8\u30FB\u4F5C\u696D\u30C4\u30EA\u30FC\uFF09\u3092\u53D7\u3051\u53D6\u308A\u3001\u8AAD\u307F\u53D6\u308A\u5C02\u7528\u3067\u5909\u66F4\u3092\u7CBE\u67FB\u3057\u3066\u3001\u91CD\u5927\u5EA6\u3068\u6839\u62E0\u306E\u51FA\u6240\u3092\u4ED8\u3051\u305F\u6240\u898B\u3092\u8FD4\u3059\u3002\u4EBA\u3084\u30B5\u30D6\u30A8\u30FC\u30B8\u30A7\u30F3\u30C8\u304B\u3089\u306E\u30EC\u30D3\u30E5\u30FC\u4F9D\u983C\u306B\u4F7F\u3046\u3002review-loop \u3067\u306F\u3001\u3053\u306E\u672C\u6587\u304C\u30EC\u30D3\u30E5\u30A2\u30FC\uFF08Codex\u30FBagy\uFF09\u3078\u306E\u30EC\u30D3\u30E5\u30FC\u4F9D\u983C\u306B\u57CB\u3081\u8FBC\u307E\u308C\u308B\u3002\u4F9D\u983C\u66F8\u306E\u4F5C\u6210\u306F write-review-request\u3002
 ---
 
 # Perform Code Review
@@ -69,7 +69,7 @@ description: \u30EC\u30D3\u30E5\u30A2\u30FC\u5074\u306E\u624B\u9806\u3002\u4F9D\
 // src/assets/review-result.schema.json
 var review_result_schema_default = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
-  title: "review-loop Codex review result",
+  title: "review-loop reviewer result",
   type: "object",
   additionalProperties: false,
   required: ["verdict", "summary", "findings", "tests_run", "unverified"],
@@ -359,6 +359,19 @@ function regex(requirement, message$1) {
     "~run"(dataset, config$1) {
       if (dataset.typed && !this.requirement.test(dataset.value))
         _addIssue(this, "format", dataset, config$1);
+      return dataset;
+    }
+  };
+}
+function transform(operation) {
+  return {
+    kind: "transformation",
+    type: "transform",
+    reference: transform,
+    async: false,
+    operation,
+    "~run"(dataset) {
+      dataset.value = this.operation(dataset.value);
       return dataset;
     }
   };
@@ -829,6 +842,28 @@ function string(message$1) {
     }
   });
 }
+function unknown() {
+  return _standardSchema({
+    kind: "schema",
+    type: "unknown",
+    reference: unknown,
+    expects: "unknown",
+    async: false,
+    "~run"(dataset) {
+      dataset.typed = true;
+      return dataset;
+    }
+  });
+}
+function omit(schema, keys) {
+  const entries$1 = { ...schema.entries };
+  for (const key of keys)
+    delete entries$1[key];
+  return _standardSchema({
+    ...schema,
+    entries: entries$1
+  });
+}
 function partial(schema, keys) {
   const entries$1 = {};
   for (const key in schema.entries)
@@ -963,6 +998,7 @@ var runMain = async (main) => {
 
 // src/lib/config.ts
 var PROJECT_CONFIG_PATH = ".claude/review-loop.json";
+var REVIEWER_IDS = ["codex", "agy"];
 var REASONING_EFFORTS = [
   "none",
   "minimal",
@@ -971,6 +1007,7 @@ var REASONING_EFFORTS = [
   "high",
   "xhigh"
 ];
+var AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 var DEFAULT_CONVENTION_FILES = [
   "AGENTS.md",
   "CLAUDE.md",
@@ -978,9 +1015,19 @@ var DEFAULT_CONVENTION_FILES = [
 ];
 var RepoRelativePathSchema = pipe(string(), minLength(1), check((path) => !path.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(path) && !path.split(/[\\/]/).includes(".."), "\u30EA\u30DD\u30B8\u30C8\u30EA\u30EB\u30FC\u30C8\u304B\u3089\u306E\u76F8\u5BFE\u30D1\u30B9\u3067\u3001.. \u3092\u542B\u307E\u306A\u3044\u5F62\u306B\u3057\u3066\u304F\u3060\u3055\u3044"));
 var NonEmptyStringSchema = pipe(string(), minLength(1));
-var ReviewLoopConfigSchema = object({
+var CodexConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
-  reasoningEffort: nullable(picklist(REASONING_EFFORTS)),
+  reasoningEffort: nullable(picklist(REASONING_EFFORTS))
+});
+var AgyConfigSchema = strictObject({
+  model: nullable(NonEmptyStringSchema),
+  effort: nullable(picklist(AGY_EFFORTS))
+});
+var ReviewersSchema = pipe(array(picklist(REVIEWER_IDS)), minLength(1, "\u30EC\u30D3\u30E5\u30A2\u30FC\u3092 1 \u3064\u4EE5\u4E0A\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044"), check((ids) => new Set(ids).size === ids.length, "\u540C\u3058\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059"));
+var ReviewLoopConfigSchema = object({
+  reviewers: ReviewersSchema,
+  codex: CodexConfigSchema,
+  agy: AgyConfigSchema,
   maxRounds: pipe(number(), integer(), minValue(1)),
   autoCommit: boolean(),
   timeoutMinutes: pipe(number(), integer(), minValue(1)),
@@ -991,8 +1038,9 @@ var ReviewLoopConfigSchema = object({
   checkPushAfterCommit: boolean()
 });
 var DEFAULT_CONFIG2 = {
-  model: null,
-  reasoningEffort: null,
+  reviewers: ["codex"],
+  codex: { model: null, reasoningEffort: null },
+  agy: { model: null, effort: null },
   maxRounds: 5,
   autoCommit: false,
   timeoutMinutes: 30,
@@ -1004,24 +1052,65 @@ var DEFAULT_CONFIG2 = {
 };
 var ProjectConfigFileSchema = strictObject({
   $schema: optional(string()),
-  ...partial(ReviewLoopConfigSchema).entries
+  model: optional(CodexConfigSchema.entries.model),
+  reasoningEffort: optional(CodexConfigSchema.entries.reasoningEffort),
+  reviewers: optional(ReviewersSchema),
+  codex: optional(partial(CodexConfigSchema)),
+  agy: optional(partial(AgyConfigSchema)),
+  ...partial(omit(ReviewLoopConfigSchema, ["reviewers", "codex", "agy"])).entries
 });
+var definedEntries = (value) => Object.fromEntries(Object.entries(value ?? {}).filter(([, item]) => item !== undefined));
 var applyConfigOverrides = (fileConfig, overrides) => {
   const parsedFile = safeParse(ProjectConfigFileSchema, fileConfig);
   if (!parsedFile.success || Array.isArray(fileConfig)) {
     throw new Error(`${PROJECT_CONFIG_PATH} \u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059: ${parsedFile.success ? "JSON \u306E\u30AA\u30D6\u30B8\u30A7\u30AF\u30C8\u306B\u3057\u3066\u304F\u3060\u3055\u3044" : formatIssues(parsedFile.issues)}`);
   }
-  const { $schema: _, ...fromFile } = parsedFile.output;
-  const defined = Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined));
+  const {
+    $schema: _,
+    model,
+    reasoningEffort,
+    codex: fileCodex,
+    agy: fileAgy,
+    ...fromFile
+  } = parsedFile.output;
+  if (model !== undefined && fileCodex?.model !== undefined || reasoningEffort !== undefined && fileCodex?.reasoningEffort !== undefined) {
+    throw new Error(`${PROJECT_CONFIG_PATH} \u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059: \u30C8\u30C3\u30D7\u30EC\u30D9\u30EB\u306E model / reasoningEffort \u306F codex.model / codex.reasoningEffort \u306E\u53E4\u3044\u66F8\u304D\u65B9\u3067\u3059\u3002\u3069\u3061\u3089\u304B\u4E00\u65B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044`);
+  }
+  const { codex: overrideCodex, agy: overrideAgy, ...rest } = overrides;
   const result = safeParse(ReviewLoopConfigSchema, {
     ...DEFAULT_CONFIG2,
     ...fromFile,
-    ...defined
+    ...definedEntries(rest),
+    codex: {
+      ...DEFAULT_CONFIG2.codex,
+      ...definedEntries({ model, reasoningEffort }),
+      ...definedEntries(fileCodex),
+      ...definedEntries(overrideCodex)
+    },
+    agy: {
+      ...DEFAULT_CONFIG2.agy,
+      ...definedEntries(fileAgy),
+      ...definedEntries(overrideAgy)
+    }
   });
   if (!result.success) {
     throw new Error(`review-loop \u306E\u8A2D\u5B9A\u304C\u4E0D\u6B63\u3067\u3059: ${formatIssues(result.issues)}`);
   }
   return result.output;
+};
+var migrateStoredConfig = (raw) => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return raw;
+  const record = raw;
+  if ("reviewers" in record || "codex" in record)
+    return raw;
+  const { model = null, reasoningEffort = null, ...rest } = record;
+  return {
+    ...rest,
+    reviewers: DEFAULT_CONFIG2.reviewers,
+    codex: { model, reasoningEffort },
+    agy: DEFAULT_CONFIG2.agy
+  };
 };
 var loadConfig = async (repoRoot, overrides = {}) => {
   const text = await readTextIfExists(join(repoRoot, PROJECT_CONFIG_PATH));
@@ -1045,11 +1134,30 @@ var resolveConventionFiles = async (config, exists) => {
   }
   return found;
 };
+var REVIEWER_LABELS = {
+  codex: "Codex",
+  agy: "agy"
+};
+var reviewerSettings = (config, id) => id === "codex" ? { model: config.codex.model, effort: config.codex.reasoningEffort } : { model: config.agy.model, effort: config.agy.effort };
+var describeReviewerConfig = (config, id) => {
+  const { model, effort } = reviewerSettings(config, id);
+  return `${REVIEWER_LABELS[id]}\uFF08\u30E2\u30C7\u30EB ${model ?? "\u65E2\u5B9A"} / effort ${effort ?? "\u65E2\u5B9A"}\uFF09`;
+};
 var describeConfig = (config) => [
-  `- \u8A2D\u5B9A: \u30E2\u30C7\u30EB ${config.model ?? "Codex \u65E2\u5B9A"} / effort ${config.reasoningEffort ?? "Codex \u65E2\u5B9A"} / \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
+  `- \u30EC\u30D3\u30E5\u30A2\u30FC: ${config.reviewers.map((id) => describeReviewerConfig(config, id)).join("\u3001")}`,
+  `- \u8A2D\u5B9A: \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
   `- lint: ${config.lintCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"} / \u30C6\u30B9\u30C8: ${config.testCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"}`,
   `- \u7BC4\u56F2\u5916\u306E\u8A18\u9332\u5148: ${config.outOfScopeFile}`
 ];
+
+// src/lib/state.ts
+import { readdir } from "fs/promises";
+import { isAbsolute, join as join3 } from "path";
+
+// src/lib/git.ts
+import { mkdtemp, rm } from "fs/promises";
+import { tmpdir } from "os";
+import { join as join2 } from "path";
 
 // src/lib/process.ts
 var runProcess = async (command, args, options) => {
@@ -1087,37 +1195,7 @@ var runProcess = async (command, args, options) => {
   }
 };
 
-// src/lib/codex-exec.ts
-var buildCodexExecArgs = (input) => [
-  "exec",
-  "--ephemeral",
-  "-s",
-  "read-only",
-  "-C",
-  input.repoRoot,
-  ...input.model === null ? [] : ["-m", input.model],
-  ...input.reasoningEffort === null ? [] : ["-c", `model_reasoning_effort="${input.reasoningEffort}"`],
-  "--output-schema",
-  input.schemaPath,
-  "-o",
-  input.outputPath,
-  "-"
-];
-var runCodexExec = (args, prompt, options) => runProcess("codex", args, {
-  cwd: options.cwd,
-  input: prompt,
-  timeoutMs: options.timeoutMs,
-  onSpawn: options.onSpawn
-});
-
-// src/lib/state.ts
-import { readdir } from "fs/promises";
-import { isAbsolute, join as join3 } from "path";
-
 // src/lib/git.ts
-import { mkdtemp, rm } from "fs/promises";
-import { tmpdir } from "os";
-import { join as join2 } from "path";
 var GIT_LOCAL_ENV_VARS = new Set([
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
   "GIT_CONFIG",
@@ -1228,7 +1306,7 @@ var RUN_PHASES = [
 ];
 var PHASE_LABELS = {
   implementing: "\u5B9F\u88C5\u4E2D",
-  reviewing: "Codex \u306E\u30EC\u30D3\u30E5\u30FC\u5F85\u3061",
+  reviewing: "\u30EC\u30D3\u30E5\u30FC\u5F85\u3061",
   triaging: "\u6240\u898B\u306E\u7CBE\u67FB\u5F85\u3061",
   fixing: "\u6307\u6458\u3078\u306E\u5BFE\u5FDC\u4E2D",
   ready_to_finish: "\u30B3\u30DF\u30C3\u30C8\u306E\u6E96\u5099\u5F85\u3061",
@@ -1252,7 +1330,18 @@ var TERMINAL_PHASES = new Set([
 var RUN_ID_PATTERN = /^\d{4}-\d{2}-\d{2}\.\d{6}$/;
 var OBJECT_NAME_PATTERN = /^[0-9a-f]{40}$/;
 var ObjectNameSchema = pipe(string(), regex(OBJECT_NAME_PATTERN));
-var RunStateSchema = object({
+var migrateStoredState = (raw) => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return raw;
+  const { reviewPid, ...record } = raw;
+  return {
+    ...record,
+    reviewPids: "reviewPids" in record ? record.reviewPids : typeof reviewPid === "number" ? { codex: reviewPid } : {},
+    config: migrateStoredConfig(record.config)
+  };
+};
+var PidSchema = pipe(number(), integer(), minValue(1));
+var RunStateObjectSchema = object({
   runId: pipe(string(), regex(RUN_ID_PATTERN)),
   task: string(),
   startedAt: pipe(string(), isoTimestamp()),
@@ -1264,10 +1353,11 @@ var RunStateSchema = object({
   config: ReviewLoopConfigSchema,
   paused: boolean(),
   sessionId: nullable(string()),
-  reviewPid: nullable(pipe(number(), integer(), minValue(1))),
+  reviewPids: record(picklist(REVIEWER_IDS), PidSchema),
   commitSha: nullable(ObjectNameSchema),
   lastError: nullable(string())
 });
+var RunStateSchema = pipe(unknown(), transform(migrateStoredState), RunStateObjectSchema);
 var workspaceFor = (root) => ({
   root,
   workDir: join3(root, WORK_DIR_RELATIVE)
@@ -1362,14 +1452,25 @@ var resolveRunState = async (runId, workDir) => {
   }
   throw new Error(`\u9032\u884C\u4E2D\u306E Run \u304C\u8907\u6570\u3042\u308A\u307E\u3059\uFF08${active.map((state) => state.runId).join(", ")}\uFF09\u3002--run <run-id> \u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044`);
 };
-var parseReasoningEffort = (value) => {
+var parsePicklistFlag = (options, value, flag) => {
   if (value === undefined)
     return;
-  const result = safeParse(picklist(REASONING_EFFORTS), value);
-  if (!result.success) {
-    throw new Error(`--effort \u306F ${REASONING_EFFORTS.join(" | ")} \u306E\u3044\u305A\u308C\u304B\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044: ${value}`);
+  if (!options.includes(value)) {
+    throw new Error(`${flag} \u306F ${options.join(" | ")} \u306E\u3044\u305A\u308C\u304B\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044: ${value}`);
   }
-  return result.output;
+  return value;
+};
+var parseReasoningEffort = (value, flag = "--effort") => parsePicklistFlag(REASONING_EFFORTS, value, flag);
+var parseAgyEffort = (value, flag = "--agy-effort") => parsePicklistFlag(AGY_EFFORTS, value, flag);
+var parseReviewerList = (value, flag = "--reviewers") => {
+  if (value === undefined)
+    return;
+  return value.split(",").map((item) => item.trim()).filter((item) => item !== "").map((item) => {
+    const id = parsePicklistFlag(REVIEWER_IDS, item, flag);
+    if (id === undefined)
+      throw new Error(`${flag} \u304C\u7A7A\u3067\u3059`);
+    return id;
+  });
 };
 var resolveWorkspace = async (cwd = process.cwd()) => {
   const root = await findRepoRoot(cwd);
@@ -1395,7 +1496,7 @@ var EVIDENCE_LABELS = {
   inferred: "\u63A8\u6E2C"
 };
 var LineNumberSchema = pipe(number(), integer(), minValue(0));
-var CodexFindingSchema = object({
+var ReviewerFindingSchema = object({
   severity: picklist(FINDING_SEVERITIES),
   scope: picklist(FINDING_SCOPES),
   title: pipe(string(), minLength(1)),
@@ -1406,17 +1507,38 @@ var CodexFindingSchema = object({
   recommendation: string(),
   evidence: picklist(EVIDENCE_KINDS)
 });
-var CodexReviewOutputSchema = object({
+var ReviewerOutputSchema = object({
   verdict: picklist(REVIEW_VERDICTS),
   summary: string(),
-  findings: array(CodexFindingSchema),
+  findings: array(ReviewerFindingSchema),
   tests_run: array(string()),
   unverified: array(string())
+});
+var ReviewerRunSchema = object({
+  reviewer: picklist(REVIEWER_IDS),
+  tree: ObjectNameSchema,
+  previousTree: nullable(ObjectNameSchema),
+  model: nullable(string()),
+  effort: nullable(string()),
+  reviewedAt: pipe(string(), isoTimestamp()),
+  elapsedSeconds: pipe(number(), minValue(0)),
+  output: ReviewerOutputSchema
 });
 var FINDING_ID_PATTERN = /^R\d+-\d+$/;
 var ReviewFindingSchema = object({
   id: pipe(string(), regex(FINDING_ID_PATTERN)),
-  ...CodexFindingSchema.entries
+  reviewer: optional(picklist(REVIEWER_IDS), "codex"),
+  ...ReviewerFindingSchema.entries
+});
+var ReviewerSummarySchema = object({
+  reviewer: picklist(REVIEWER_IDS),
+  model: nullable(string()),
+  effort: nullable(string()),
+  verdict: picklist(REVIEW_VERDICTS),
+  summary: string(),
+  testsRun: array(string()),
+  unverified: array(string()),
+  findingCount: pipe(number(), integer(), minValue(0))
 });
 var ReviewResultSchema = object({
   runId: string(),
@@ -1424,47 +1546,72 @@ var ReviewResultSchema = object({
   tree: ObjectNameSchema,
   previousTree: nullable(ObjectNameSchema),
   reviewedAt: pipe(string(), isoTimestamp()),
-  model: nullable(string()),
-  reasoningEffort: nullable(string()),
   verdict: picklist(REVIEW_VERDICTS),
-  summary: string(),
   findings: array(ReviewFindingSchema),
-  testsRun: array(string()),
-  unverified: array(string())
+  reviews: optional(array(ReviewerSummarySchema), [])
 });
 var buildFindingId = (round, index) => `R${round}-${index}`;
-var normalizeReviewResult = (output, meta) => ({
-  ...meta,
-  verdict: output.verdict,
-  summary: output.summary,
-  findings: output.findings.map((finding, index) => ({
-    id: buildFindingId(meta.round, index + 1),
+var mergeReviewerRuns = (runs, meta) => {
+  const findings = runs.flatMap((run) => run.output.findings.map((finding) => ({
+    reviewer: run.reviewer,
     ...finding
-  })),
-  testsRun: output.tests_run,
-  unverified: output.unverified
-});
+  })));
+  return {
+    ...meta,
+    verdict: runs.some((run) => run.output.verdict === "needs_attention") ? "needs_attention" : "approve",
+    findings: findings.map((finding, index) => ({
+      id: buildFindingId(meta.round, index + 1),
+      ...finding
+    })),
+    reviews: runs.map((run) => ({
+      reviewer: run.reviewer,
+      model: run.model,
+      effort: run.effort,
+      verdict: run.output.verdict,
+      summary: run.output.summary,
+      testsRun: run.output.tests_run,
+      unverified: run.output.unverified,
+      findingCount: run.output.findings.length
+    }))
+  };
+};
+var SAME_PLACE_LINE_DISTANCE = 2;
+var isSamePlace = (a, b) => a.line_start > 0 && b.line_start > 0 && Math.abs(a.line_start - b.line_start) <= SAME_PLACE_LINE_DISTANCE && a.line_start <= Math.max(b.line_start, b.line_end) && b.line_start <= Math.max(a.line_start, a.line_end);
+var findOverlappingFindings = (finding, findings) => findings.filter((other) => other.reviewer !== finding.reviewer && other.file === finding.file && isSamePlace(finding, other));
 var countBySeverity = (findings) => ({
   critical: findings.filter((finding) => finding.severity === "critical").length,
   important: findings.filter((finding) => finding.severity === "important").length,
   minor: findings.filter((finding) => finding.severity === "minor").length
 });
 var listOrNone = (items) => items.length === 0 ? ["- \u306A\u3057"] : items.map((item) => `- ${item}`);
+var reviewerLabel = (id) => REVIEWER_LABELS[id];
 var renderReviewResult = (result) => {
   const counts = countBySeverity(result.findings);
+  const multiple = result.reviews.length > 1;
   const lines = [
-    `## Codex \u30EC\u30D3\u30E5\u30FC\u7D50\u679C\uFF08Run ${result.runId} / \u30E9\u30A6\u30F3\u30C9 ${result.round}\uFF09`,
-    `- \u5224\u5B9A: ${result.verdict}\uFF08\u6240\u898B ${result.findings.length} \u4EF6: critical ${counts.critical} / important ${counts.important} / minor ${counts.minor}\uFF09`,
-    `- \u30E2\u30C7\u30EB: ${result.model ?? "Codex \u65E2\u5B9A"} / effort: ${result.reasoningEffort ?? "Codex \u65E2\u5B9A"}`,
-    `- \u8981\u7D04: ${result.summary}`
+    `## \u30EC\u30D3\u30E5\u30FC\u7D50\u679C\uFF08Run ${result.runId} / \u30E9\u30A6\u30F3\u30C9 ${result.round}\uFF09`,
+    `- \u5224\u5B9A: ${result.verdict}\uFF08\u6240\u898B ${result.findings.length} \u4EF6: critical ${counts.critical} / important ${counts.important} / minor ${counts.minor}\uFF09`
   ];
+  for (const review of result.reviews) {
+    lines.push(`- ${reviewerLabel(review.reviewer)}: ${review.verdict}\uFF08\u6240\u898B ${review.findingCount} \u4EF6 / \u30E2\u30C7\u30EB ${review.model ?? "\u65E2\u5B9A"} / effort ${review.effort ?? "\u65E2\u5B9A"}\uFF09`, `  - \u8981\u7D04: ${review.summary}`);
+  }
   if (result.findings.length > 0) {
     lines.push("", "### \u6240\u898B");
+    if (multiple) {
+      lines.push("", "\u8907\u6570\u306E\u30EC\u30D3\u30E5\u30A2\u30FC\u306E\u6240\u898B\u3092 1 \u3064\u306E\u4E00\u89A7\u306B\u3057\u3066\u3044\u308B\u3002\u300C\u540C\u3058\u7B87\u6240\u300D\u306F\u5225\u306E\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u540C\u3058\u30D5\u30A1\u30A4\u30EB\u306E\u307B\u307C\u540C\u3058\u884C\u306B\u51FA\u3057\u305F\u6240\u898B\u3067\u3001\u540C\u3058\u554F\u984C\u304B\u3069\u3046\u304B\u306F\u73FE\u7269\u3067\u5224\u65AD\u3059\u308B\uFF08\u540C\u3058\u554F\u984C\u306A\u3089\u540C\u3058\u5224\u5B9A\u306B\u3057\u3001\u30E1\u30E2\u306B\u76F8\u624B\u306E ID \u3092\u66F8\u304F\uFF09\u3002");
+    }
     for (const finding of result.findings) {
-      lines.push("", `#### ${finding.id} [${finding.severity}] ${finding.title}`, `- \u5BFE\u8C61: ${finding.file}:${finding.line_start}-${finding.line_end}\uFF08${SCOPE_LABELS[finding.scope]}\uFF09`, `- \u5185\u5BB9: ${finding.body}`, `- \u63A8\u5968: ${finding.recommendation || "\u306A\u3057"}`, `- \u6839\u62E0\u306E\u51FA\u6240: ${EVIDENCE_LABELS[finding.evidence]}`);
+      const overlapping = findOverlappingFindings(finding, result.findings);
+      lines.push("", `#### ${finding.id} [${finding.severity}] ${finding.title}${multiple ? `\uFF08${reviewerLabel(finding.reviewer)}\uFF09` : ""}`, `- \u5BFE\u8C61: ${finding.file}:${finding.line_start}-${finding.line_end}\uFF08${SCOPE_LABELS[finding.scope]}\uFF09`, `- \u5185\u5BB9: ${finding.body}`, `- \u63A8\u5968: ${finding.recommendation || "\u306A\u3057"}`, `- \u6839\u62E0\u306E\u51FA\u6240: ${EVIDENCE_LABELS[finding.evidence]}`);
+      if (overlapping.length > 0) {
+        lines.push(`- \u540C\u3058\u7B87\u6240: ${overlapping.map((other) => `${other.id}\uFF08${reviewerLabel(other.reviewer)}\uFF09`).join("\u3001")}`);
+      }
     }
   }
-  lines.push("", "### Codex \u304C\u5B9F\u884C\u3057\u305F\u30C6\u30B9\u30C8", ...listOrNone(result.testsRun), "", "### Codex \u304C\u78BA\u8A8D\u3067\u304D\u306A\u304B\u3063\u305F\u3053\u3068", ...listOrNone(result.unverified));
+  for (const review of result.reviews) {
+    const label = reviewerLabel(review.reviewer);
+    lines.push("", `### ${label} \u304C\u5B9F\u884C\u3057\u305F\u30C6\u30B9\u30C8`, ...listOrNone(review.testsRun), "", `### ${label} \u304C\u78BA\u8A8D\u3067\u304D\u306A\u304B\u3063\u305F\u3053\u3068`, ...listOrNone(review.unverified));
+  }
   return lines.join(`
 `);
 };
@@ -1542,7 +1689,7 @@ var OUT_OF_SCOPE_TEMPLATE = `# \u7BC4\u56F2\u5916\u306E\u554F\u984C\u306E\u8A18\
 
 - 1 \u4EF6\u3092 1 \u884C\u3067\u3001\u4E00\u89A7\u306E\u672B\u5C3E\u306B\u8FFD\u8A18\u3059\u308B\u3002\u65E2\u5B58\u306E\u884C\u306F\u66F8\u304D\u63DB\u3048\u306A\u3044\uFF08\u72B6\u614B\u306E\u66F4\u65B0\u306F\u5225\u306E\u30B3\u30DF\u30C3\u30C8\u3067\u884C\u3046\uFF09\u3002
 - ID \u306F \`OOS-<\u9023\u756A>\`\u3002\u65E5\u4ED8\u306F\u8A18\u9332\u3057\u305F\u65E5\uFF08YYYY-MM-DD\uFF09\u3002
-- \u767A\u898B\u5143: Codex \u306E\u6240\u898B\u306A\u3089 \`review-loop <Run ID> <\u6240\u898B ID>\`\u3001\u30EB\u30FC\u30D7\u4E2D\u306B\u81EA\u5206\u3067\u898B\u3064\u3051\u305F\u3082\u306E\u306F \`review-loop <Run ID> self\`\u3002
+- \u767A\u898B\u5143: \u30EC\u30D3\u30E5\u30A2\u30FC\uFF08Codex\u30FBagy\uFF09\u306E\u6240\u898B\u306A\u3089 \`review-loop <Run ID> <\u6240\u898B ID>\`\u3001\u30EB\u30FC\u30D7\u4E2D\u306B\u81EA\u5206\u3067\u898B\u3064\u3051\u305F\u3082\u306E\u306F \`review-loop <Run ID> self\`\u3002
 - \u5BFE\u8C61\u306F\u30D5\u30A1\u30A4\u30EB\u3068\u884C\uFF08\`path:line\`\uFF09\u3002\u72B6\u614B\u306F\u300C\u672A\u7740\u624B\u300D\u300C\u5BFE\u5FDC\u6E08\u307F\u300D\u300C\u898B\u9001\u308A\u300D\u306E\u3044\u305A\u308C\u304B\u3002
 
 ## \u4E00\u89A7
@@ -1550,6 +1697,274 @@ var OUT_OF_SCOPE_TEMPLATE = `# \u7BC4\u56F2\u5916\u306E\u554F\u984C\u306E\u8A18\
 | ID | \u65E5\u4ED8 | \u767A\u898B\u5143 | \u5BFE\u8C61 | \u5185\u5BB9 | \u7BC4\u56F2\u5916\u3068\u3057\u305F\u7406\u7531 | \u72B6\u614B |
 | --- | --- | --- | --- | --- | --- | --- |
 `;
+
+// src/lib/review-copy.ts
+import { mkdtemp as mkdtemp2, rm as rm2 } from "fs/promises";
+import { tmpdir as tmpdir2 } from "os";
+import { join as join4 } from "path";
+var NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
+var REVIEW_COPY_PREFIX = "review-loop-copy-";
+var createReviewCopy = async (git, repoRoot, tree) => {
+  const head = await revParse(git, "HEAD");
+  const base = await mkdtemp2(join4(tmpdir2(), REVIEW_COPY_PREFIX));
+  const dir = join4(base, "repo");
+  const remove = async () => {
+    await rm2(base, { recursive: true, force: true }).catch(() => {});
+  };
+  try {
+    await runGitOrThrow(git, [
+      ...NO_HOOKS,
+      "clone",
+      "--quiet",
+      "--shared",
+      "--no-checkout",
+      repoRoot,
+      dir
+    ]);
+    const copy = createGitRunner(dir);
+    await runGitOrThrow(copy, ["remote", "remove", "origin"]);
+    await runGitOrThrow(copy, ["update-ref", "--no-deref", "HEAD", head]);
+    await runGitOrThrow(copy, [
+      ...NO_HOOKS,
+      "restore",
+      `--source=${tree}`,
+      "--worktree",
+      "--staged",
+      ":/"
+    ]);
+  } catch (error) {
+    await remove();
+    throw error;
+  }
+  return { dir, remove };
+};
+
+// src/lib/reviewers/agy.ts
+var buildAgyArgs = (input) => [
+  "--sandbox",
+  "--disable-slash-commands",
+  "--output-format",
+  "stream-json",
+  "--json-schema",
+  input.schemaPath,
+  "--print-timeout",
+  `${input.timeoutMinutes}m`,
+  ...input.model === null ? [] : ["--model", input.model],
+  ...input.effort === null ? [] : ["--effort", input.effort],
+  "-p"
+];
+var KILL_GRACE_MS = 60000;
+var PRINT_TIMEOUT_EXIT_CODE = 3;
+var AgyResultSchema = object({
+  status: string(),
+  response: optional(string()),
+  error: optional(string()),
+  finished_reason: optional(string()),
+  structured_output: optional(unknown()),
+  denied_actions: optional(array(object({
+    action: optional(string()),
+    display_name: optional(string())
+  })))
+});
+var parseAgyStream = (stdout) => {
+  let result = null;
+  const commands = [];
+  for (const line of stdout.split(`
+`)) {
+    if (line.trim() === "")
+      continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof event !== "object" || event === null)
+      continue;
+    const record = event;
+    if (record.event === "result") {
+      const parsed = safeParse(AgyResultSchema, record.result);
+      if (parsed.success)
+        result = parsed.output;
+      continue;
+    }
+    const step = record.step_update;
+    const command = step?.tool_info?.parameters?.CommandLine;
+    if (step?.state === "DONE" && typeof command === "string") {
+      commands.push(command);
+    }
+  }
+  return { result, commands };
+};
+var judgeAgyRun = (run, timeoutMinutes) => {
+  const { result, commands } = parseAgyStream(run.stdout);
+  const denied = (result?.denied_actions ?? []).map((item) => item.display_name ?? item.action ?? "\u4E0D\u660E");
+  const notes = [
+    `\u5B9F\u884C\u3057\u305F\u30B3\u30DE\u30F3\u30C9: ${commands.length === 0 ? "\u306A\u3057" : commands.join(" / ")}`,
+    ...denied.length === 0 ? [] : [`\u62D2\u5426\u3055\u308C\u305F\u64CD\u4F5C: ${denied.join("\u3001")}`]
+  ];
+  const failed = (message) => ({
+    notes,
+    outcome: { ok: false, message }
+  });
+  if (run.timedOut || run.exitCode === PRINT_TIMEOUT_EXIT_CODE) {
+    return failed(`agy \u306E\u30EC\u30D3\u30E5\u30FC\u3092 ${timeoutMinutes} \u5206\u3067\u6253\u3061\u5207\u308A\u307E\u3057\u305F`);
+  }
+  if (run.exitCode !== 0) {
+    return failed(`agy \u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08exit ${run.exitCode}\uFF09`);
+  }
+  if (result === null) {
+    return failed("agy \u306E\u51FA\u529B\u306B\u7D50\u679C\uFF08result \u30A4\u30D9\u30F3\u30C8\uFF09\u304C\u3042\u308A\u307E\u305B\u3093");
+  }
+  if (result.status !== "SUCCESS" || result.finished_reason !== undefined) {
+    return failed(`agy \u304C\u6700\u5F8C\u307E\u3067\u7D42\u308F\u308A\u307E\u305B\u3093\u3067\u3057\u305F\uFF08status ${result.status}${result.finished_reason === undefined ? "" : ` / ${result.finished_reason}`}${result.error ? `: ${result.error}` : ""}\uFF09`);
+  }
+  if (denied.length > 0) {
+    return failed(`agy \u304C\u8A31\u53EF\u3055\u308C\u3066\u3044\u306A\u3044\u64CD\u4F5C\uFF08${denied.join("\u3001")}\uFF09\u3092\u8A66\u307F\u3001\u30EC\u30D3\u30E5\u30FC\u304C\u9014\u4E2D\u3067\u7D42\u308F\u3063\u305F\u304A\u305D\u308C\u304C\u3042\u308A\u307E\u3059\u3002\u540C\u3058\u30B3\u30DE\u30F3\u30C9\u3067\u518D\u5B9F\u884C\u3059\u308B\u304B\u3001\u4F9D\u983C\u8005\u306B\u5831\u544A\u3057\u3066\u304F\u3060\u3055\u3044`);
+  }
+  if (result.structured_output === undefined) {
+    return failed("agy \u306E\u5FDC\u7B54\u306B\u69CB\u9020\u5316\u3055\u308C\u305F\u6700\u7D42\u5FDC\u7B54\uFF08structured_output\uFF09\u304C\u3042\u308A\u307E\u305B\u3093");
+  }
+  const parsed = safeParse(ReviewerOutputSchema, result.structured_output);
+  if (!parsed.success) {
+    return failed(`agy \u306E\u6700\u7D42\u5FDC\u7B54\u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059: ${formatIssues(parsed.issues)}`);
+  }
+  return { notes, outcome: { ok: true, output: parsed.output } };
+};
+var agyReviewer = {
+  id: "agy",
+  run: async (invocation) => {
+    const args = buildAgyArgs({
+      model: invocation.model,
+      effort: invocation.effort,
+      schemaPath: invocation.schemaPath,
+      timeoutMinutes: invocation.timeoutMinutes
+    });
+    const commandLine = `agy ${args.join(" ")} "$(cat ${invocation.promptDisplayPath})"`;
+    const notStarted = (message) => ({
+      commandLine,
+      process: null,
+      notes: [],
+      outcome: { ok: false, message }
+    });
+    let copy;
+    try {
+      copy = await createReviewCopy(invocation.git, invocation.repoRoot, invocation.tree);
+    } catch (error) {
+      return notStarted(`\u30EC\u30D3\u30E5\u30FC\u7528\u306E\u30B3\u30D4\u30FC\u3092\u4F5C\u308C\u307E\u305B\u3093: ${errorMessage(error)}`);
+    }
+    try {
+      let run;
+      try {
+        run = await runProcess("agy", [...args, invocation.prompt], {
+          cwd: copy.dir,
+          env: withoutGitLocalEnv(process.env),
+          timeoutMs: invocation.timeoutMinutes * 60000 + KILL_GRACE_MS,
+          onSpawn: invocation.onSpawn
+        });
+      } catch (error) {
+        return notStarted(`agy \u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093: ${errorMessage(error)}`);
+      }
+      return {
+        commandLine: `(cd ${copy.dir}) ${commandLine}`,
+        process: run,
+        ...judgeAgyRun(run, invocation.timeoutMinutes)
+      };
+    } finally {
+      await copy.remove();
+    }
+  }
+};
+
+// src/lib/reviewers/codex.ts
+var buildCodexExecArgs = (input) => [
+  "exec",
+  "--ephemeral",
+  "-s",
+  "read-only",
+  "-C",
+  input.repoRoot,
+  ...input.model === null ? [] : ["-m", input.model],
+  ...input.reasoningEffort === null ? [] : ["-c", `model_reasoning_effort="${input.reasoningEffort}"`],
+  "--output-schema",
+  input.schemaPath,
+  "-o",
+  input.outputPath,
+  "-"
+];
+var runCodexExec = (args, prompt, options) => runProcess("codex", args, {
+  cwd: options.cwd,
+  input: prompt,
+  timeoutMs: options.timeoutMs,
+  onSpawn: options.onSpawn
+});
+var codexReviewer = {
+  id: "codex",
+  run: async (invocation) => {
+    const outputPath = `${invocation.filePrefix}.raw.json`;
+    const args = buildCodexExecArgs({
+      repoRoot: invocation.repoRoot,
+      model: invocation.model,
+      reasoningEffort: invocation.effort,
+      schemaPath: invocation.schemaPath,
+      outputPath
+    });
+    const commandLine = `codex ${args.join(" ")} < ${invocation.promptDisplayPath}`;
+    let run;
+    try {
+      run = await runCodexExec(args, invocation.prompt, {
+        cwd: invocation.repoRoot,
+        timeoutMs: invocation.timeoutMinutes * 60000,
+        onSpawn: invocation.onSpawn
+      });
+    } catch (error) {
+      return {
+        commandLine,
+        process: null,
+        notes: [],
+        outcome: {
+          ok: false,
+          message: `codex \u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093: ${errorMessage(error)}`
+        }
+      };
+    }
+    const failed = (message) => ({
+      commandLine,
+      process: run,
+      notes: [],
+      outcome: { ok: false, message }
+    });
+    if (run.timedOut) {
+      return failed(`Codex \u306E\u30EC\u30D3\u30E5\u30FC\u3092 ${invocation.timeoutMinutes} \u5206\u3067\u6253\u3061\u5207\u308A\u307E\u3057\u305F`);
+    }
+    if (run.exitCode !== 0) {
+      return failed(`codex exec \u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08exit ${run.exitCode}\uFF09`);
+    }
+    const text = await readTextIfExists(outputPath);
+    if (text === null) {
+      return failed("Codex \u306E\u6700\u7D42\u5FDC\u7B54\u30D5\u30A1\u30A4\u30EB\u304C\u3042\u308A\u307E\u305B\u3093");
+    }
+    try {
+      return {
+        commandLine,
+        process: run,
+        notes: [],
+        outcome: {
+          ok: true,
+          output: parseJsonWith(ReviewerOutputSchema, text, "Codex \u306E\u6700\u7D42\u5FDC\u7B54")
+        }
+      };
+    } catch (error) {
+      return failed(errorMessage(error));
+    }
+  }
+};
+
+// src/lib/reviewers/index.ts
+var REVIEWERS = {
+  codex: codexReviewer,
+  agy: agyReviewer
+};
 
 // src/lib/reviewer-prompt.ts
 var PLACEHOLDER_PATTERN = /\{\{([A-Z_]+)\}\}/g;
@@ -1596,7 +2011,7 @@ var renderPreviousRoundSection = (entries) => {
   return entries.map(({ finding, disposition, note }) => {
     const location = `${finding.file}:${finding.line_start}-${finding.line_end}`;
     const noteText = note.trim() === "" ? "" : `: ${note.trim()}`;
-    return `- ${finding.id} [${finding.severity}] ${finding.title}\uFF08${location}\uFF09\u2192 ${DISPOSITION_LABELS[disposition]}${noteText}`;
+    return `- ${finding.id} [${finding.severity}] ${finding.title}\uFF08${location} / ${REVIEWER_LABELS[finding.reviewer]} \u306E\u6240\u898B\uFF09\u2192 ${DISPOSITION_LABELS[disposition]}${noteText}`;
   }).join(`
 `);
 };
@@ -1611,7 +2026,7 @@ var buildReviewerPrompt = (template, input) => interpolateTemplate(template, {
 });
 
 // src/commands/request-review.ts
-var usage = () => `Usage: ${scriptCommand("request-review")} [--run <run-id>] [--request <\u4F9D\u983C\u66F8\u306E\u30D1\u30B9>] [--model <model>] [--effort <none|minimal|low|medium|high|xhigh>] [--timeout-minutes <n>] [--max-rounds <n>]`;
+var usage = () => `Usage: ${scriptCommand("request-review")} [--run <run-id>] [--request <\u4F9D\u983C\u66F8\u306E\u30D1\u30B9>] [--model <model>] [--effort <none|minimal|low|medium|high|xhigh>] [--agy-model <model>] [--agy-effort <low|medium|high|xhigh|max>] [--skip-reviewer <${REVIEWER_IDS.join("|")}>[,...]] [--timeout-minutes <n>] [--max-rounds <n>]`;
 var REVIEWABLE_PHASES = new Set([
   "implementing",
   "fixing",
@@ -1627,7 +2042,8 @@ var isProcessAlive = (pid) => {
     return false;
   }
 };
-var isStaleReviewing = (state, now, processAlive = isProcessAlive) => state.phase === "reviewing" && now.getTime() - Date.parse(state.updatedAt) > state.config.timeoutMinutes * 60000 && (state.reviewPid === null || !processAlive(state.reviewPid));
+var alivePids = (pids, processAlive) => Object.entries(pids).filter((entry) => entry[1] !== undefined && processAlive(entry[1]));
+var isStaleReviewing = (state, now, processAlive = isProcessAlive) => state.phase === "reviewing" && now.getTime() - Date.parse(state.updatedAt) > state.config.timeoutMinutes * 60000 && alivePids(state.reviewPids, processAlive).length === 0;
 var minutesSince = (iso, now) => Math.max(0, Math.round((now.getTime() - Date.parse(iso)) / 60000));
 var checkReviewRequest = (input) => {
   const { now, extendedMaxRounds, processAlive = isProcessAlive } = input;
@@ -1647,10 +2063,11 @@ var checkReviewRequest = (input) => {
   const staleReviewing = isStaleReviewing(state, now, processAlive);
   if (!REVIEWABLE_PHASES.has(state.phase) && !resumable && !staleReviewing) {
     if (state.phase === "reviewing") {
-      const pidNote = state.reviewPid !== null && processAlive(state.reviewPid) ? `codex \u306E pid ${state.reviewPid} \u304C\u52D5\u3044\u3066\u3044\u307E\u3059\u3002` : "";
+      const alive = alivePids(state.reviewPids, processAlive);
+      const pidNote = alive.length > 0 ? `${alive.map(([id, pid]) => `${id} \u306E pid ${pid}`).join("\u3001")} \u304C\u52D5\u3044\u3066\u3044\u307E\u3059\u3002` : "";
       return {
         ok: false,
-        message: `Run ${state.runId} \u306F\u30EC\u30D3\u30E5\u30FC\u3092\u5B9F\u884C\u4E2D\u3067\u3059\uFF08\u958B\u59CB ${minutesSince(state.updatedAt, now)} \u5206\u524D\uFF09\u3002${pidNote}\u5B8C\u4E86\u3092\u5F85\u3063\u3066\u304F\u3060\u3055\u3044\u3002\u6253\u3061\u5207\u308A\u6642\u9593 ${state.config.timeoutMinutes} \u5206\u3092\u904E\u304E\u3001codex \u304C\u7D42\u308F\u3063\u3066\u3044\u308C\u3070\u3001\u4E2D\u65AD\u3068\u307F\u306A\u3057\u3066\u540C\u3058\u30B3\u30DE\u30F3\u30C9\u3067\u518D\u5B9F\u884C\u3067\u304D\u307E\u3059`
+        message: `Run ${state.runId} \u306F\u30EC\u30D3\u30E5\u30FC\u3092\u5B9F\u884C\u4E2D\u3067\u3059\uFF08\u958B\u59CB ${minutesSince(state.updatedAt, now)} \u5206\u524D\uFF09\u3002${pidNote}\u5B8C\u4E86\u3092\u5F85\u3063\u3066\u304F\u3060\u3055\u3044\u3002\u6253\u3061\u5207\u308A\u6642\u9593 ${state.config.timeoutMinutes} \u5206\u3092\u904E\u304E\u3001\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u3059\u3079\u3066\u7D42\u308F\u3063\u3066\u3044\u308C\u3070\u3001\u4E2D\u65AD\u3068\u307F\u306A\u3057\u3066\u540C\u3058\u30B3\u30DE\u30F3\u30C9\u3067\u518D\u5B9F\u884C\u3067\u304D\u307E\u3059`
       };
     }
     return {
@@ -1702,6 +2119,52 @@ var fileExists = async (path) => {
     return false;
   }
 };
+var resolveRoundReviewers = (configured, skipped) => {
+  const unknown = skipped.filter((id) => !configured.includes(id));
+  if (unknown.length > 0) {
+    throw new Error(`--skip-reviewer \u306B\u3001\u3053\u306E Run \u306E\u30EC\u30D3\u30E5\u30A2\u30FC\uFF08${configured.join(", ")}\uFF09\u3067\u306A\u3044\u3082\u306E\u304C\u3042\u308A\u307E\u3059: ${unknown.join(", ")}`);
+  }
+  const reviewers = configured.filter((id) => !skipped.includes(id));
+  if (reviewers.length === 0) {
+    throw new Error("--skip-reviewer \u3067\u30EC\u30D3\u30E5\u30A2\u30FC\u3092\u5168\u54E1\u5916\u3059\u3053\u3068\u306F\u3067\u304D\u307E\u305B\u3093\u3002\u30EC\u30D3\u30E5\u30FC\u7121\u3057\u3067\u9032\u3081\u308B\u306A\u3089\u3001Run \u3092 --abort \u3057\u3066\u30EB\u30FC\u30D7\u306E\u5916\u3067\u30B3\u30DF\u30C3\u30C8\u3057\u3066\u304F\u3060\u3055\u3044");
+  }
+  return reviewers;
+};
+var isReusableRun = (run, expected) => run.reviewer === expected.reviewer && run.tree === expected.tree && run.previousTree === expected.previousTree && run.model === expected.model && run.effort === expected.effort;
+var readReusableRun = async (path, expected) => {
+  const text = await readTextIfExists(path);
+  if (text === null)
+    return null;
+  try {
+    const run = parseJsonWith(ReviewerRunSchema, text, path);
+    return isReusableRun(run, expected) ? run : null;
+  } catch {
+    return null;
+  }
+};
+var renderLog = (attempt, elapsedSeconds) => [
+  `$ ${attempt.commandLine}`,
+  attempt.process === null ? `\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F elapsed=${elapsedSeconds}s` : `exit=${attempt.process.exitCode} timedOut=${attempt.process.timedOut} elapsed=${elapsedSeconds}s`,
+  `\u7D50\u679C: ${attempt.outcome.ok ? "\u6210\u529F" : `\u5931\u6557: ${attempt.outcome.message}`}`,
+  ...attempt.notes,
+  "",
+  "--- stderr ---",
+  attempt.process?.stderr ?? "",
+  "--- stdout ---",
+  attempt.process?.stdout ?? "",
+  ""
+].join(`
+`);
+var roundReviewerConfig = (config, values) => ({
+  codex: {
+    model: values.get("--model") ?? config.codex.model,
+    reasoningEffort: parseReasoningEffort(values.get("--effort")) ?? config.codex.reasoningEffort
+  },
+  agy: {
+    model: values.get("--agy-model") ?? config.agy.model,
+    effort: parseAgyEffort(values.get("--agy-effort")) ?? config.agy.effort
+  }
+});
 var main = async (args) => {
   const { values } = parseFlags(args, {
     valueFlags: [
@@ -1709,6 +2172,9 @@ var main = async (args) => {
       "--request",
       "--model",
       "--effort",
+      "--agy-model",
+      "--agy-effort",
+      "--skip-reviewer",
       "--timeout-minutes",
       "--max-rounds"
     ],
@@ -1725,8 +2191,10 @@ var main = async (args) => {
     throw new Error(checked.message);
   let state = checked.state;
   const { round, staleReviewing } = checked;
+  const reviewerIds = resolveRoundReviewers(state.config.reviewers, parseReviewerList(values.get("--skip-reviewer"), "--skip-reviewer") ?? []);
+  const reviewerConfig = roundReviewerConfig(state.config, values);
   if (staleReviewing) {
-    console.log(`\u6CE8\u610F: \u524D\u56DE\u306E\u30EC\u30D3\u30E5\u30FC\u304C reviewing \u306E\u307E\u307E\u6253\u3061\u5207\u308A\u6642\u9593\uFF08${state.config.timeoutMinutes} \u5206\uFF09\u3092\u904E\u304E\u3001codex \u3082\u7D42\u308F\u3063\u3066\u3044\u307E\u3057\u305F\uFF08\u958B\u59CB ${minutesSince(state.updatedAt, now)} \u5206\u524D\uFF09\u3002\u4E2D\u65AD\u3068\u307F\u306A\u3057\u3066\u518D\u5B9F\u884C\u3057\u307E\u3059`);
+    console.log(`\u6CE8\u610F: \u524D\u56DE\u306E\u30EC\u30D3\u30E5\u30FC\u304C reviewing \u306E\u307E\u307E\u6253\u3061\u5207\u308A\u6642\u9593\uFF08${state.config.timeoutMinutes} \u5206\uFF09\u3092\u904E\u304E\u3001\u30EC\u30D3\u30E5\u30A2\u30FC\u3082\u7D42\u308F\u3063\u3066\u3044\u307E\u3057\u305F\uFF08\u958B\u59CB ${minutesSince(state.updatedAt, now)} \u5206\u524D\uFF09\u3002\u4E2D\u65AD\u3068\u307F\u306A\u3057\u3066\u518D\u5B9F\u884C\u3057\u307E\u3059`);
   }
   const git = createGitRunner(root);
   const tree = await snapshotWorkingTree(git);
@@ -1760,104 +2228,143 @@ var main = async (args) => {
     request,
     previousRound,
     reviewerGuide: stripFrontmatter(SKILL_default),
-    conventionFiles: await resolveConventionFiles(state.config, (path) => fileExists(join4(root, path))),
+    conventionFiles: await resolveConventionFiles(state.config, (path) => fileExists(join5(root, path))),
     lintCommand: state.config.lintCommand,
     testCommand: state.config.testCommand
   });
-  await writeText(runFilePath(workDir, state.runId, roundFileName(round, "prompt.md")), prompt);
+  const promptName = roundFileName(round, "prompt.md");
+  await writeText(runFilePath(workDir, state.runId, promptName), prompt);
   const schemaPath = runFilePath(workDir, state.runId, "review-result.schema.json");
   await writeJson(schemaPath, review_result_schema_default);
-  const model = values.get("--model") ?? state.config.model;
-  const reasoningEffort = parseReasoningEffort(values.get("--effort")) ?? state.config.reasoningEffort;
   const timeoutMinutes = parsePositiveInteger(values.get("--timeout-minutes"), "--timeout-minutes") ?? state.config.timeoutMinutes;
+  const outputName = (id) => roundFileName(round, `${id}.output.json`);
+  const logName = (id) => roundFileName(round, `${id}.log`);
+  const reused = new Map;
+  for (const id of reviewerIds) {
+    const run = await readReusableRun(runFilePath(workDir, state.runId, outputName(id)), { reviewer: id, tree, previousTree, ...reviewerSettings(reviewerConfig, id) });
+    if (run !== null)
+      reused.set(id, run);
+  }
+  const pending = reviewerIds.filter((id) => !reused.has(id));
   state = await writeRunState({
     ...state,
     phase: "reviewing",
     lastError: null,
-    reviewPid: null,
+    reviewPids: {},
     config: { ...state.config, timeoutMinutes }
   }, workDir);
-  const outputName = roundFileName(round, "codex-output.json");
-  const outputPath = runFilePath(workDir, state.runId, outputName);
-  const logName = roundFileName(round, "codex.log");
-  const codexArgs = buildCodexExecArgs({
-    repoRoot: root,
-    model,
-    reasoningEffort,
-    schemaPath,
-    outputPath
-  });
-  const fail = async (message) => {
-    await writeRunState({ ...state, phase: "review_failed", lastError: message, reviewPid: null }, workDir);
-    throw new Error(`${message}
-\u30ED\u30B0: ${runFileDisplayPath(state.runId, logName)}
-\u539F\u56E0\u3092\u78BA\u304B\u3081\u3066\u304B\u3089\u3001\u540C\u3058\u30B3\u30DE\u30F3\u30C9\u3067\u518D\u5B9F\u884C\u3059\u308B\u304B\u3001\u4F9D\u983C\u8005\u306B\u5831\u544A\u3057\u3066\u304F\u3060\u3055\u3044`);
-  };
-  console.log(`Codex \u306B\u30EC\u30D3\u30E5\u30FC\u3092\u4F9D\u983C\u3057\u307E\u3059\uFF08Run ${state.runId} / \u30E9\u30A6\u30F3\u30C9 ${round} / \u30E2\u30C7\u30EB ${model ?? "Codex \u65E2\u5B9A"} / effort ${reasoningEffort ?? "Codex \u65E2\u5B9A"} / \u6253\u3061\u5207\u308A ${timeoutMinutes} \u5206\uFF09`);
-  const startedAt = Date.now();
-  let run;
-  try {
-    run = await runCodexExec(codexArgs, prompt, {
-      cwd: root,
-      timeoutMs: timeoutMinutes * 60000,
-      onSpawn: async (pid) => {
-        state = await writeRunState({ ...state, reviewPid: pid }, workDir);
-      }
+  let stateWrites = Promise.resolve();
+  const updateState = (update) => {
+    const next = stateWrites.then(async () => {
+      state = await writeRunState(update(state), workDir);
     });
-  } catch (error) {
-    return fail(`codex \u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093: ${errorMessage(error)}`);
+    stateWrites = next.catch(() => {});
+    return next;
+  };
+  const fail = async (message) => {
+    await stateWrites;
+    await writeRunState({ ...state, phase: "review_failed", lastError: message, reviewPids: {} }, workDir);
+    throw new Error(`${message}
+\u539F\u56E0\u3092\u78BA\u304B\u3081\u3066\u304B\u3089\u3001\u540C\u3058\u30B3\u30DE\u30F3\u30C9\u3067\u518D\u5B9F\u884C\u3059\u308B\u304B\u3001\u4F9D\u983C\u8005\u306B\u5831\u544A\u3057\u3066\u304F\u3060\u3055\u3044\uFF08\u6210\u529F\u3057\u305F\u30EC\u30D3\u30E5\u30A2\u30FC\u306E\u7D50\u679C\u306F\u3001\u4F5C\u696D\u30C4\u30EA\u30FC\u3092\u5909\u3048\u306A\u3051\u308C\u3070\u518D\u5B9F\u884C\u3067\u4F7F\u3044\u56DE\u3057\u307E\u3059\uFF09`);
+  };
+  console.log(`\u30EC\u30D3\u30E5\u30FC\u3092\u4F9D\u983C\u3057\u307E\u3059\uFF08Run ${state.runId} / \u30E9\u30A6\u30F3\u30C9 ${round} / \u6253\u3061\u5207\u308A ${timeoutMinutes} \u5206\uFF09`);
+  for (const id of reviewerIds) {
+    console.log(`- ${describeReviewerConfig(reviewerConfig, id)}${reused.has(id) ? ": \u524D\u56DE\u306E\u6210\u529F\u3057\u305F\u7D50\u679C\u3092\u4F7F\u3044\u56DE\u3059" : ""}`);
   }
-  const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
-  try {
-    await writeText(runFilePath(workDir, state.runId, logName), [
-      `$ codex ${codexArgs.join(" ")}`,
-      `exit=${run.exitCode} timedOut=${run.timedOut} elapsed=${elapsedSeconds}s`,
-      "",
-      "--- stderr ---",
-      run.stderr,
-      "--- stdout ---",
-      run.stdout,
-      ""
+  const skipped = state.config.reviewers.filter((id) => !reviewerIds.includes(id));
+  if (skipped.length > 0) {
+    console.log(`- \u4ECA\u56DE\u306F\u5916\u3059: ${skipped.map((id) => REVIEWER_LABELS[id]).join("\u3001")}`);
+  }
+  const attempts = await Promise.all(pending.map(async (id) => {
+    const { model, effort } = reviewerSettings(reviewerConfig, id);
+    const startedAt = Date.now();
+    let attempt;
+    try {
+      attempt = await REVIEWERS[id].run({
+        repoRoot: root,
+        git,
+        tree,
+        prompt,
+        promptDisplayPath: runFileDisplayPath(state.runId, promptName),
+        schemaPath,
+        filePrefix: runFilePath(workDir, state.runId, roundFileName(round, id)),
+        model,
+        effort,
+        timeoutMinutes,
+        onSpawn: (pid) => updateState((current) => ({
+          ...current,
+          reviewPids: { ...current.reviewPids, [id]: pid }
+        }))
+      });
+    } catch (error) {
+      attempt = {
+        commandLine: id,
+        process: null,
+        notes: [],
+        outcome: { ok: false, message: errorMessage(error) }
+      };
+    }
+    const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
+    let logError = null;
+    try {
+      await writeText(runFilePath(workDir, state.runId, logName(id)), renderLog(attempt, elapsedSeconds));
+    } catch (error) {
+      logError = `\u30ED\u30B0\u3092\u66F8\u3051\u307E\u305B\u3093: ${errorMessage(error)}`;
+    }
+    if (!attempt.outcome.ok) {
+      return { id, ok: false, message: attempt.outcome.message };
+    }
+    const run = {
+      reviewer: id,
+      tree,
+      previousTree,
+      model,
+      effort,
+      reviewedAt: new Date().toISOString(),
+      elapsedSeconds,
+      output: attempt.outcome.output
+    };
+    await writeJson(runFilePath(workDir, state.runId, outputName(id)), run);
+    if (logError !== null)
+      console.log(`\u6CE8\u610F: ${REVIEWER_LABELS[id]} \u306E${logError}`);
+    return { id, ok: true, run };
+  }));
+  const failures = attempts.filter((attempt) => !attempt.ok);
+  if (failures.length > 0) {
+    return fail([
+      `\u30EC\u30D3\u30E5\u30FC\u306B\u5931\u6557\u3057\u305F\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u3042\u308A\u307E\u3059\uFF08\u30E9\u30A6\u30F3\u30C9 ${round}\uFF09:`,
+      ...failures.map((failure) => `- ${REVIEWER_LABELS[failure.id]}: ${failure.message}\uFF08\u30ED\u30B0: ${runFileDisplayPath(state.runId, logName(failure.id))}\uFF09`)
     ].join(`
 `));
-  } catch (error) {
-    return fail(`Codex \u306E\u30ED\u30B0\u3092\u66F8\u3051\u307E\u305B\u3093: ${errorMessage(error)}`);
   }
-  if (run.timedOut) {
-    return fail(`Codex \u306E\u30EC\u30D3\u30E5\u30FC\u3092 ${timeoutMinutes} \u5206\u3067\u6253\u3061\u5207\u308A\u307E\u3057\u305F`);
+  if (await snapshotWorkingTree(git) !== tree) {
+    return fail("\u30EC\u30D3\u30E5\u30FC\u4E2D\u306B\u4F5C\u696D\u30C4\u30EA\u30FC\u304C\u5909\u308F\u308A\u307E\u3057\u305F\u3002\u30EC\u30D3\u30E5\u30FC\u306E\u9593\u306F\u4F5C\u696D\u30C4\u30EA\u30FC\u3092\u5909\u3048\u305A\u306B\u3001\u540C\u3058\u30B3\u30DE\u30F3\u30C9\u3067\u518D\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044");
   }
-  if (run.exitCode !== 0) {
-    return fail(`codex exec \u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08exit ${run.exitCode}\uFF09`);
-  }
-  const outputText = await readTextIfExists(outputPath);
-  if (outputText === null) {
-    return fail(`Codex \u306E\u6700\u7D42\u5FDC\u7B54\u30D5\u30A1\u30A4\u30EB\u304C\u3042\u308A\u307E\u305B\u3093: ${runFileDisplayPath(state.runId, outputName)}`);
-  }
-  let output;
-  try {
-    output = parseJsonWith(CodexReviewOutputSchema, outputText, "Codex \u306E\u6700\u7D42\u5FDC\u7B54");
-  } catch (error) {
-    return fail(errorMessage(error));
-  }
-  const result = normalizeReviewResult(output, {
+  const runs = reviewerIds.map((id) => {
+    const run = reused.get(id) ?? attempts.find((attempt) => attempt.id === id && attempt.ok)?.run;
+    if (run === undefined)
+      throw new Error(`${id} \u306E\u7D50\u679C\u304C\u3042\u308A\u307E\u305B\u3093`);
+    return run;
+  });
+  const result = mergeReviewerRuns(runs, {
     runId: state.runId,
     round,
     tree,
     previousTree,
-    reviewedAt: new Date().toISOString(),
-    model,
-    reasoningEffort
+    reviewedAt: new Date().toISOString()
   });
   await writeJson(runFilePath(workDir, state.runId, roundFileName(round, "result.json")), result);
+  await stateWrites;
   await writeRunState({
     ...state,
     phase: "triaging",
     round,
     snapshots: { ...state.snapshots, [String(round)]: tree },
-    reviewPid: null,
+    reviewPids: {},
     lastError: null
   }, workDir);
-  console.log(`\u30EC\u30D3\u30E5\u30FC\u304C\u7D42\u308F\u308A\u307E\u3057\u305F\uFF08\u6240\u8981 ${elapsedSeconds} \u79D2\uFF09`);
+  const elapsed = runs.map((run) => `${REVIEWER_LABELS[run.reviewer]} ${run.elapsedSeconds} \u79D2`).join(" / ");
+  console.log(`\u30EC\u30D3\u30E5\u30FC\u304C\u7D42\u308F\u308A\u307E\u3057\u305F\uFF08\u6240\u8981 ${elapsed}\uFF09`);
   console.log("");
   console.log(renderReviewResult(result));
   console.log("");

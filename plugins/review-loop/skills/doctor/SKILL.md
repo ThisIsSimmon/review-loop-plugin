@@ -1,13 +1,13 @@
 ---
 name: doctor
-description: review-loop を回す前提（Bun・Codex CLI とログイン・git・.claude/review-loop.json・権限の allow・lint とテストのコマンド・残った Run）を診断し、直し方と試運転の手順を示す。「review-loop の導入を確認して」「doctor」などの依頼と /review-loop:doctor で使う。
+description: review-loop を回す前提（Bun・設定で有効なレビュアー（Codex CLI・agy）とログイン・git・.claude/review-loop.json・権限の allow・lint とテストのコマンド・残った Run）を診断し、直し方と試運転の手順を示す。「review-loop の導入を確認して」「doctor」などの依頼と /review-loop:doctor で使う。
 argument-hint: "[--run-commands]"
 allowed-tools: Bash(bun ${CLAUDE_PLUGIN_ROOT}/dist/doctor.mjs*)
 ---
 
 # review-loop doctor
 
-review-loop をこのリポジトリで回せるかを確かめる。確かめるのは script で、このスキルを読む側（LLM）は結果を読んで直し方を伝える。Codex にレビューは出さない。
+review-loop をこのリポジトリで回せるかを確かめる。確かめるのは script で、このスキルを読む側（LLM）は結果を読んで直し方を伝える。レビュアーにレビューは出さない。
 
 ## 手順
 
@@ -27,7 +27,7 @@ review-loop をこのリポジトリで回せるかを確かめる。確かめ�
    - 設定ファイル（`.claude/review-loop.json`・`.claude/settings*.json`）の書き換えは、依頼者が頼んだときだけ行う。
    - `--run-commands` を付けずに実行し、lint やテストのコマンドが設定されていれば、実行して確かめるかを尋ねてよい。
 
-3. `[NG]` が 0 件なら、doctor では確かめられないこと（Stop フックが効くか・ループの途中で権限の確認が出ないか・手順どおりに一周するか）を確かめる試運転を案内する。使い捨てのリポジトリで、Codex の負担を軽くして回す。
+3. `[NG]` が 0 件なら、doctor では確かめられないこと（Stop フックが効くか・ループの途中で権限の確認が出ないか・手順どおりに一周するか）を確かめる試運転を案内する。使い捨てのリポジトリで、レビュアーの負担を軽くして回す。
 
    ```bash
    mkdir -p /tmp/rl-try && cd /tmp/rl-try && git init && echo 'export const add = (a, b) => a + b;' > calc.js && git add -A && git commit -m init

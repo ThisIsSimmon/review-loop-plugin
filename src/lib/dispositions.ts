@@ -158,7 +158,7 @@ export const OUT_OF_SCOPE_TEMPLATE = `# 範囲外の問題の記録
 
 - 1 件を 1 行で、一覧の末尾に追記する。既存の行は書き換えない（状態の更新は別のコミットで行う）。
 - ID は \`OOS-<連番>\`。日付は記録した日（YYYY-MM-DD）。
-- 発見元: Codex の所見なら \`review-loop <Run ID> <所見 ID>\`、ループ中に自分で見つけたものは \`review-loop <Run ID> self\`。
+- 発見元: レビュアー（Codex・agy）の所見なら \`review-loop <Run ID> <所見 ID>\`、ループ中に自分で見つけたものは \`review-loop <Run ID> self\`。
 - 対象はファイルと行（\`path:line\`）。状態は「未着手」「対応済み」「見送り」のいずれか。
 
 ## 一覧

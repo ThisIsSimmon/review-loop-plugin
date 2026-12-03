@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	checkReviewRequest,
+	isReusableRun,
 	isStaleReviewing,
+	resolveRoundReviewers,
 	REVIEWABLE_PHASES,
 } from './request-review';
+import type { ReviewerRun } from '../lib/review-result';
 import type { RunPhase, RunState } from '../lib/state';
 import { makeRunState } from '../test-support/fixtures';
 
@@ -63,12 +66,13 @@ describe('isStaleReviewing', () => {
 		).toBe(false);
 	});
 
-	test('記録した codex の pid が生きていれば、打ち切り時間を過ぎても待つ', () => {
+	test('記録した pid のどれかが生きていれば、打ち切り時間を過ぎても待つ', () => {
 		const overdue = makeState({
 			updatedAt: '2026-10-16T09:00:00.000Z',
-			reviewPid: 12345,
+			reviewPids: { codex: 12345, agy: 23456 },
 		});
 		expect(isStaleReviewing(overdue, now, alive)).toBe(false);
+		expect(isStaleReviewing(overdue, now, (pid) => pid === 23456)).toBe(false);
 		expect(isStaleReviewing(overdue, now, dead)).toBe(true);
 	});
 });
@@ -126,8 +130,8 @@ describe('checkReviewRequest', () => {
 		});
 	});
 
-	test('レビュー中の Run は、打ち切り時間を過ぎて codex も終わっていたときだけ同じラウンドをやり直す', () => {
-		const running = makeState({ round: 1, reviewPid: 12345 });
+	test('レビュー中の Run は、打ち切り時間を過ぎてレビュアーも終わっていたときだけ同じラウンドをやり直す', () => {
+		const running = makeState({ round: 1, reviewPids: { codex: 12345 } });
 		expect(
 			checkReviewRequest({
 				state: running,
@@ -140,7 +144,7 @@ describe('checkReviewRequest', () => {
 			message: expect.stringContaining('はレビューを実行中です'),
 		});
 		const overdue = { ...running, updatedAt: '2026-10-16T09:00:00.000Z' };
-		// 打ち切り時間を過ぎても、codex が動いていれば二重に起動しない
+		// 打ち切り時間を過ぎても、レビュアーが動いていれば二重に起動しない
 		expect(
 			checkReviewRequest({
 				state: overdue,
@@ -160,5 +164,50 @@ describe('checkReviewRequest', () => {
 				processAlive: dead,
 			}),
 		).toMatchObject({ ok: true, round: 2, staleReviewing: true });
+	});
+});
+
+describe('resolveRoundReviewers', () => {
+	test('設定の順のまま、--skip-reviewer で外したレビュアーを除く', () => {
+		expect(resolveRoundReviewers(['codex', 'agy'], [])).toEqual(['codex', 'agy']);
+		expect(resolveRoundReviewers(['codex', 'agy'], ['agy'])).toEqual(['codex']);
+	});
+
+	test('この Run に無いレビュアーを外す指定と、全員を外す指定は拒否する', () => {
+		expect(() => resolveRoundReviewers(['codex'], ['agy'])).toThrow(
+			'この Run のレビュアー（codex）でないもの',
+		);
+		expect(() => resolveRoundReviewers(['codex', 'agy'], ['codex', 'agy'])).toThrow(
+			'全員外すことはできません',
+		);
+	});
+});
+
+describe('isReusableRun', () => {
+	const run: ReviewerRun = {
+		reviewer: 'codex',
+		tree: 'b'.repeat(40),
+		previousTree: null,
+		model: null,
+		effort: 'high',
+		reviewedAt: '2026-10-16T10:00:00.000Z',
+		elapsedSeconds: 1,
+		output: { verdict: 'approve', summary: '', findings: [], tests_run: [], unverified: [] },
+	};
+	const expected = {
+		reviewer: run.reviewer,
+		tree: run.tree,
+		previousTree: run.previousTree,
+		model: run.model,
+		effort: run.effort,
+	};
+
+	test('同じレビュアー・ツリー・範囲・モデル・effort のときだけ使い回す', () => {
+		expect(isReusableRun(run, expected)).toBe(true);
+		expect(isReusableRun(run, { ...expected, tree: 'c'.repeat(40) })).toBe(false);
+		expect(isReusableRun(run, { ...expected, previousTree: 'a'.repeat(40) })).toBe(false);
+		expect(isReusableRun(run, { ...expected, effort: 'low' })).toBe(false);
+		expect(isReusableRun(run, { ...expected, model: 'gpt-5.5' })).toBe(false);
+		expect(isReusableRun(run, { ...expected, reviewer: 'agy' })).toBe(false);
 	});
 });

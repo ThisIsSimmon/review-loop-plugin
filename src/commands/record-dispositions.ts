@@ -56,7 +56,7 @@ export const renderNextStepAfterTriage = (
 		case 'ready_to_finish':
 			return `対応すべき所見はありません。次の工程: review-loop スキルの「コミットメッセージの書き方」に従ってメッセージを書いて ${runFileDisplayPath(state.runId, 'commit-message.txt')} に保存し、${scriptCommand('finish-run')} --run ${state.runId} を実行する`;
 		case 'max_rounds':
-			return `最大ラウンド数 ${state.config.maxRounds} に達しました。addressed の所見は修正しますが Codex へのレビューは出さず、残った所見と対応を依頼者に報告して判断を仰いでください（ターンを終えてよいです）`;
+			return `最大ラウンド数 ${state.config.maxRounds} に達しました。addressed の所見は修正しますがレビューは出さず、残った所見と対応を依頼者に報告して判断を仰いでください（ターンを終えてよいです）`;
 	}
 };
 

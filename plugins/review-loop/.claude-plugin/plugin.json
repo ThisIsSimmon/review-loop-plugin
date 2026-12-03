@@ -1,7 +1,7 @@
 {
 	"name": "review-loop",
-	"version": "0.3.0",
-	"description": "実装 → Codex レビュー → 精査・修正 → 差分のみの再レビューを、対応すべき指摘が無くなるまで往復させ、コミットの確認まで行う。Stop フックで途中で止まらないようにする",
+	"version": "0.4.0",
+	"description": "実装 → Codex・agy（Antigravity CLI）のレビュー → 精査・修正 → 差分のみの再レビューを、対応すべき指摘が無くなるまで往復させ、コミットの確認まで行う。Stop フックで途中で止まらないようにする",
 	"author": {
 		"name": "ThisIsSimmon",
 		"url": "https://github.com/ThisIsSimmon"
@@ -9,5 +9,5 @@
 	"homepage": "https://github.com/ThisIsSimmon/review-loop-plugin",
 	"repository": "https://github.com/ThisIsSimmon/review-loop-plugin",
 	"license": "MIT",
-	"keywords": ["code-review", "codex", "review-loop", "stop-hook"]
+	"keywords": ["code-review", "codex", "antigravity", "gemini", "review-loop", "stop-hook"]
 }

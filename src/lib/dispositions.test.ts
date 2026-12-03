@@ -14,6 +14,7 @@ const RUN_ID = '2026-10-16.183005';
 
 const finding = (id: string): ReviewFinding => ({
 	id,
+	reviewer: 'codex',
 	severity: 'important',
 	scope: 'change',
 	title: `所見 ${id}`,

@@ -1,7 +1,9 @@
 /**
  * review-loop の Run を開始する（`.tmp/review-loop/<run>/state.json` を作る）。
  *
- *   bun dist/start-run.mjs --task "<一言>" [--model <model>] [--effort <effort>] [--max-rounds <n>] [--auto-commit <true|false>] [--timeout-minutes <n>]
+ *   bun dist/start-run.mjs --task "<一言>" [--reviewers <codex,agy>] [--model <model>] [--effort <effort>] [--agy-model <model>] [--agy-effort <effort>] [--max-rounds <n>] [--auto-commit <true|false>] [--timeout-minutes <n>]
+ *
+ * `--model` / `--effort` は Codex の、`--agy-model` / `--agy-effort` は agy の上書き。
  *
  * 進行中の Run があるうちは新しい Run を作らない（Stop フックがどの Run を見張るか曖昧になる）。
  * 開始時点の未コミット変更は、レビューにもコミットにも含まれるので一覧して警告する。
@@ -21,7 +23,9 @@ import {
 	findActiveRuns,
 	listRunStates,
 	PHASE_LABELS,
+	parseAgyEffort,
 	parseReasoningEffort,
+	parseReviewerList,
 	type RunState,
 	roundFileName,
 	runFileDisplayPath,
@@ -38,7 +42,7 @@ import {
 } from '../lib/util';
 
 const usage = (): string =>
-	`Usage: ${scriptCommand('start-run')} --task "<一言>" [--model <model>] [--effort <none|minimal|low|medium|high|xhigh>] [--max-rounds <n>] [--auto-commit <true|false>] [--timeout-minutes <n>]`;
+	`Usage: ${scriptCommand('start-run')} --task "<一言>" [--reviewers <codex,agy>] [--model <model>] [--effort <none|minimal|low|medium|high|xhigh>] [--agy-model <model>] [--agy-effort <low|medium|high|xhigh|max>] [--max-rounds <n>] [--auto-commit <true|false>] [--timeout-minutes <n>]`;
 
 export const buildInitialState = (input: {
 	runId: string;
@@ -59,7 +63,7 @@ export const buildInitialState = (input: {
 	config: input.config,
 	paused: false,
 	sessionId: input.sessionId,
-	reviewPid: null,
+	reviewPids: {},
 	commitSha: null,
 	lastError: null,
 });
@@ -68,8 +72,11 @@ export const main = async (args: readonly string[]): Promise<void> => {
 	const { values } = parseFlags(args, {
 		valueFlags: [
 			'--task',
+			'--reviewers',
 			'--model',
 			'--effort',
+			'--agy-model',
+			'--agy-effort',
 			'--max-rounds',
 			'--auto-commit',
 			'--timeout-minutes',
@@ -80,8 +87,15 @@ export const main = async (args: readonly string[]): Promise<void> => {
 	if (!task) throw new Error(usage());
 	const { root, workDir } = await resolveWorkspace();
 	const config = await loadConfig(root, {
-		model: values.get('--model'),
-		reasoningEffort: parseReasoningEffort(values.get('--effort')),
+		reviewers: parseReviewerList(values.get('--reviewers')),
+		codex: {
+			model: values.get('--model'),
+			reasoningEffort: parseReasoningEffort(values.get('--effort')),
+		},
+		agy: {
+			model: values.get('--agy-model'),
+			effort: parseAgyEffort(values.get('--agy-effort')),
+		},
 		maxRounds: parsePositiveInteger(values.get('--max-rounds'), '--max-rounds'),
 		autoCommit: parseBooleanValue(values.get('--auto-commit'), '--auto-commit'),
 		timeoutMinutes: parsePositiveInteger(

@@ -14,6 +14,7 @@ import {
 
 const finding: ReviewFinding = {
 	id: 'R1-1',
+	reviewer: 'codex',
 	severity: 'important',
 	scope: 'change',
 	title: '所見',
@@ -75,10 +76,10 @@ describe('buildReviewerPrompt', () => {
 		expect(prompt).toContain(`git diff ${'a'.repeat(40)} ${base.tree}`);
 		expect(prompt).toContain('# レビュー依頼: X');
 		expect(prompt).toContain(
-			'- R1-1 [important] 所見（src/a.ts:1-2）→ 却下: 呼び出し元で検証済み',
+			'- R1-1 [important] 所見（src/a.ts:1-2 / Codex の所見）→ 却下: 呼び出し元で検証済み',
 		);
 		expect(prompt).toContain(
-			'- R1-2 [important] 所見（src/a.ts:1-2）→ 対応（修正）\n',
+			'- R1-2 [important] 所見（src/a.ts:1-2 / Codex の所見）→ 対応（修正）\n',
 		);
 		expect(prompt).not.toMatch(/\{\{[A-Z_]+\}\}/);
 	});

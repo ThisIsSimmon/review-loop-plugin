@@ -33,7 +33,7 @@ describe('decideStopGuard', () => {
 
 	test.each([
 		['implementing', 0, '.tmp/review-loop/2026-10-16.183005/1.request.md'],
-		['reviewing', 1, '.tmp/review-loop/2026-10-16.183005/2.codex.log'],
+		['reviewing', 1, '.tmp/review-loop/2026-10-16.183005/2.<レビュアー>.log'],
 		['triaging', 1, '.tmp/review-loop/2026-10-16.183005/1.dispositions.json'],
 		['fixing', 1, '（ラウンド 2）'],
 		[

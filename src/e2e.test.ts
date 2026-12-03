@@ -1,6 +1,7 @@
 /**
  * ビルド済みの dist/*.mjs を Bun で実行し、一時リポジトリで 1 往復を通す（`bun run build` の後に実行する）。
  * codex は PATH 上の偽物に置き換え、ラウンド 1 は所見 2 件、ラウンド 2 は所見 0 件を返させる。
+ * agy も偽物に置き換え、Codex と agy の 2 人でのレビュー（1 人の失敗と、成功した側の使い回し）を通す。
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
@@ -8,6 +9,7 @@ import {
 	chmod,
 	mkdir,
 	mkdtemp,
+	readdir,
 	readFile,
 	rm,
 	writeFile,
@@ -40,6 +42,124 @@ else
   echo '{"verdict":"approve","summary":"修正を確認","findings":[],"tests_run":[],"unverified":[]}' > "$out"
 fi
 `;
+
+// 最後の引数（-p の値）が依頼文。1 回目は操作を拒否されて途中で終わった形、2 回目以降は所見 1 件を返す。
+// 動いた場所を記録し、その場所のファイルを書き換える（利用者の作業ツリーに届かないことを確かめる）
+const FAKE_AGY = `#!/bin/sh
+for arg in "$@"; do last="$arg"; done
+n=$(ls "$FAKE_AGY_DIR" | grep -c prompt)
+printf '%s' "$last" > "$FAKE_AGY_DIR/prompt-$n.md"
+pwd > "$FAKE_AGY_DIR/cwd-$n.txt"
+echo 'by agy' > calc.js
+if [ "$n" = "0" ]; then
+  echo '{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}'
+  exit 0
+fi
+cat <<'JSON'
+{"event":"step_update","step_update":{"state":"DONE","tool_info":{"parameters":{"CommandLine":"git diff HEAD x"}}}}
+{"event":"result","result":{"status":"SUCCESS","structured_output":{"verdict":"needs_attention","summary":"1 件","findings":[{"severity":"critical","scope":"change","title":"b が 0 のとき","file":"calc.js","line_start":1,"line_end":1,"body":"Infinity になる","recommendation":"検査する","evidence":"source"}],"tests_run":[],"unverified":[]}}}
+JSON
+`;
+
+describe('dist の Codex と agy の 2 人でのレビュー（Bun で実行）', () => {
+	let base: string;
+	let repo: string;
+	let codexDir: string;
+	let agyDir: string;
+	let env: NodeJS.ProcessEnv;
+
+	const bun = async (name: string, args: string[] = []) => {
+		const result = await runProcess('bun', [join(DIST, `${name}.mjs`), ...args], {
+			cwd: repo,
+			env,
+		});
+		return { ...result, output: `${result.stdout}${result.stderr}` };
+	};
+	const git = (args: string[]) => runProcess('git', args, { cwd: repo, env });
+
+	beforeAll(async () => {
+		base = await mkdtemp(join(tmpdir(), 'review-loop-e2e-agy-'));
+		repo = join(base, 'repo');
+		const fakeBin = join(base, 'bin');
+		codexDir = join(base, 'codex-calls');
+		agyDir = join(base, 'agy-calls');
+		for (const dir of [repo, fakeBin, codexDir, agyDir]) await mkdir(dir);
+		await writeFile(join(fakeBin, 'codex'), FAKE_CODEX);
+		await writeFile(join(fakeBin, 'agy'), FAKE_AGY);
+		await chmod(join(fakeBin, 'codex'), 0o755);
+		await chmod(join(fakeBin, 'agy'), 0o755);
+		env = {
+			...process.env,
+			...TEST_GIT_ENV,
+			PATH: `${fakeBin}:${process.env.PATH}`,
+			FAKE_CODEX_DIR: codexDir,
+			FAKE_AGY_DIR: agyDir,
+			CLAUDE_CODE_SESSION_ID: 'session-e2e-agy',
+		};
+		await git(['init', '-q', '-b', 'main']);
+		await mkdir(join(repo, '.claude'));
+		await writeFile(
+			join(repo, '.claude', 'review-loop.json'),
+			JSON.stringify({ reviewers: ['codex', 'agy'], agy: { model: 'gemini-x' } }),
+		);
+		await writeFile(join(repo, 'README.md'), '# calc\n');
+		await git(['add', '-A']);
+		await git(['commit', '-q', '-m', 'init']);
+	});
+
+	afterAll(async () => {
+		await rm(base, { recursive: true, force: true });
+	});
+
+	test('1 人が失敗したら review_failed にし、再実行では成功した側を使い回して失敗した側だけを動かす', async () => {
+		const started = await bun('start-run', ['--task', '割り算を足す']);
+		expect(started.exitCode).toBe(0);
+		expect(started.output).toContain(
+			'- レビュアー: Codex（モデル 既定 / effort 既定）、agy（モデル gemini-x / effort 既定）',
+		);
+		const runId = /Run (\d{4}-\d{2}-\d{2}\.\d{6})/.exec(started.output)?.[1];
+		if (!runId) throw new Error(started.output);
+		await writeFile(join(repo, 'calc.js'), 'export const div = (a, b) => a / b;\n');
+		await writeFile(
+			join(repo, '.tmp', 'review-loop', runId, '1.request.md'),
+			'# レビュー依頼: 割り算\n',
+		);
+		const statusBefore = (await git(['status', '--short'])).stdout;
+
+		const failed = await bun('request-review');
+		expect(failed.exitCode).toBe(1);
+		expect(failed.output).toContain('agy: agy が許可されていない操作（Bash）を試み');
+		expect(failed.output).toContain(`.tmp/review-loop/${runId}/1.agy.log`);
+		const state = JSON.parse(
+			await readFile(join(repo, '.tmp', 'review-loop', runId, 'state.json'), 'utf8'),
+		);
+		expect(state.phase).toBe('review_failed');
+		expect(state.reviewPids).toEqual({});
+
+		const retried = await bun('request-review');
+		expect(retried.exitCode).toBe(0);
+		expect(retried.output).toContain('Codex（モデル 既定 / effort 既定）: 前回の成功した結果を使い回す');
+		expect(retried.output).toContain('#### R1-1 [important] 0 で割る（Codex）');
+		expect(retried.output).toContain('#### R1-3 [critical] b が 0 のとき（agy）');
+		expect(retried.output).toContain('- 同じ箇所: R1-3（agy）');
+		// Codex は 1 回だけ、agy は 2 回呼ばれ、同じ依頼文を受け取る
+		expect((await readdir(codexDir)).filter((name) => name.startsWith('prompt'))).toHaveLength(1);
+		expect(await readFile(join(agyDir, 'prompt-1.md'), 'utf8')).toBe(
+			await readFile(join(codexDir, 'prompt-0.md'), 'utf8'),
+		);
+		// agy は使い捨てのコピーで動き、そこでの書き換えは利用者の作業ツリーに届かない
+		const agyCwd = (await readFile(join(agyDir, 'cwd-1.txt'), 'utf8')).trim();
+		expect(agyCwd).not.toBe(repo);
+		expect(await readFile(join(repo, 'calc.js'), 'utf8')).toBe(
+			'export const div = (a, b) => a / b;\n',
+		);
+		expect((await git(['status', '--short'])).stdout).toBe(statusBefore);
+		expect((await git(['worktree', 'list'])).stdout.trim().split('\n')).toHaveLength(1);
+		const log = await readFile(join(repo, '.tmp', 'review-loop', runId, '1.agy.log'), 'utf8');
+		expect(log).toContain('実行したコマンド: git diff HEAD x');
+		expect(log).toContain('--model gemini-x');
+	}, 30_000);
+});
 
 describe('dist の 1 往復（Bun で実行）', () => {
 	let repo: string;
@@ -154,7 +274,9 @@ describe('dist の 1 往復（Bun で実行）', () => {
 		const review2 = await bun('request-review');
 		expect(review2.exitCode).toBe(0);
 		const prompt2 = await readFile(join(fakeCodexDir, 'prompt-1.md'), 'utf8');
-		expect(prompt2).toContain('- R1-1 [important] 0 で割る（calc.js:1-1）→ 対応（修正）');
+		expect(prompt2).toContain(
+			'- R1-1 [important] 0 で割る（calc.js:1-1 / Codex の所見）→ 対応（修正）',
+		);
 		expect((await bun('record-dispositions', ['--none'])).exitCode).toBe(0);
 
 		// 状態ファイルの工程に応じて、まだ止めさせない

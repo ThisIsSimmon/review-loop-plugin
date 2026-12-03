@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGitRunner, runGitOrThrow, snapshotWorkingTree } from './git';
@@ -53,5 +53,18 @@ describe('createReviewCopy', () => {
 
 		await copy.remove();
 		await expect(access(copy.dir)).rejects.toThrow();
+	});
+
+	test('後片付けはコピーに置いたリンクをたどらず、リンク先（元の node_modules など）を消さない', async () => {
+		const deps = join(repo, 'deps-outside');
+		await mkdir(deps, { recursive: true });
+		await writeFile(join(deps, 'keep.txt'), 'keep\n');
+		const tree = await snapshotWorkingTree(git());
+		const copy = await createReviewCopy(git(), repo, tree);
+		await symlink(deps, join(copy.dir, 'linked'));
+		await copy.remove();
+		await expect(access(copy.dir)).rejects.toThrow();
+		expect(await readFile(join(deps, 'keep.txt'), 'utf8')).toBe('keep\n');
+		await rm(deps, { recursive: true, force: true });
 	});
 });

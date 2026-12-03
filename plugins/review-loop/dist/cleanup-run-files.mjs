@@ -860,13 +860,17 @@ var DEFAULT_CONVENTION_FILES = [
 ];
 var RepoRelativePathSchema = pipe(string(), minLength(1), check((path) => !path.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(path) && !path.split(/[\\/]/).includes(".."), "\u30EA\u30DD\u30B8\u30C8\u30EA\u30EB\u30FC\u30C8\u304B\u3089\u306E\u76F8\u5BFE\u30D1\u30B9\u3067\u3001.. \u3092\u542B\u307E\u306A\u3044\u5F62\u306B\u3057\u3066\u304F\u3060\u3055\u3044"));
 var NonEmptyStringSchema = pipe(string(), minLength(1));
+var AgyReadPathSchema = pipe(string(), check((path) => path === "~" || path.startsWith("~/") || path.startsWith("/"), "\u7D76\u5BFE\u30D1\u30B9\u304B ~/ \u3067\u59CB\u307E\u308B\u30D1\u30B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044"), check((path) => !/[*()]/.test(path), "* \u3068\u62EC\u5F27\u306F\u4F7F\u3048\u307E\u305B\u3093\uFF08agy \u306E\u8A31\u53EF\u30EB\u30FC\u30EB\u306B 1 \u3064\u306E\u5834\u6240\u3068\u3057\u3066\u6E21\u3057\u307E\u3059\uFF09"));
+var AgyLinkPathSchema = pipe(RepoRelativePathSchema, check((path) => path.split(/[\\/]/)[0] !== ".git", ".git \u306E\u4E2D\u306F\u6307\u5B9A\u3067\u304D\u307E\u305B\u3093"));
 var CodexConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
   reasoningEffort: nullable(picklist(REASONING_EFFORTS))
 });
 var AgyConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
-  effort: nullable(picklist(AGY_EFFORTS))
+  effort: nullable(picklist(AGY_EFFORTS)),
+  readPaths: array(AgyReadPathSchema),
+  linkPaths: array(AgyLinkPathSchema)
 });
 var ReviewersSchema = pipe(array(picklist(REVIEWER_IDS)), minLength(1, "\u30EC\u30D3\u30E5\u30A2\u30FC\u3092 1 \u3064\u4EE5\u4E0A\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044"), check((ids) => new Set(ids).size === ids.length, "\u540C\u3058\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059"));
 var ReviewLoopConfigSchema = object({
@@ -885,7 +889,7 @@ var ReviewLoopConfigSchema = object({
 var DEFAULT_CONFIG2 = {
   reviewers: ["codex"],
   codex: { model: null, reasoningEffort: null },
-  agy: { model: null, effort: null },
+  agy: { model: null, effort: null, readPaths: [], linkPaths: [] },
   maxRounds: 5,
   autoCommit: false,
   timeoutMinutes: 30,
@@ -943,12 +947,14 @@ var applyConfigOverrides = (fileConfig, overrides) => {
   }
   return result.output;
 };
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var migrateStoredConfig = (raw) => {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+  if (!isRecord(raw))
     return raw;
   const record = raw;
-  if ("reviewers" in record || "codex" in record)
-    return raw;
+  if ("reviewers" in record || "codex" in record) {
+    return isRecord(record.agy) ? { ...record, agy: { ...DEFAULT_CONFIG2.agy, ...record.agy } } : raw;
+  }
   const { model = null, reasoningEffort = null, ...rest } = record;
   return {
     ...rest,
@@ -990,6 +996,9 @@ var describeReviewerConfig = (config, id) => {
 };
 var describeConfig = (config) => [
   `- \u30EC\u30D3\u30E5\u30A2\u30FC: ${config.reviewers.map((id) => describeReviewerConfig(config, id)).join("\u3001")}`,
+  ...config.reviewers.includes("agy") && (config.agy.readPaths.length > 0 || config.agy.linkPaths.length > 0) ? [
+    `- agy \u306E\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u898B\u305B\u308B\u5834\u6240: \u8AAD\u307F\u53D6\u308A ${config.agy.readPaths.join(", ") || "\u306A\u3057"} / \u30EA\u30F3\u30AF ${config.agy.linkPaths.join(", ") || "\u306A\u3057"}`
+  ] : [],
   `- \u8A2D\u5B9A: \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
   `- lint: ${config.lintCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"} / \u30C6\u30B9\u30C8: ${config.testCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"}`,
   `- \u7BC4\u56F2\u5916\u306E\u8A18\u9332\u5148: ${config.outOfScopeFile}`

@@ -313,6 +313,7 @@ const roundReviewerConfig = (
 			config.codex.reasoningEffort,
 	},
 	agy: {
+		...config.agy,
 		model: values.get('--agy-model') ?? config.agy.model,
 		effort: parseAgyEffort(values.get('--agy-effort')) ?? config.agy.effort,
 	},
@@ -502,6 +503,10 @@ export const main = async (args: readonly string[]): Promise<void> => {
 					model,
 					effort,
 					timeoutMinutes,
+					sandbox: {
+						readPaths: state.config.agy.readPaths,
+						linkPaths: state.config.agy.linkPaths,
+					},
 					onSpawn: (pid) =>
 						updateState((current) => ({
 							...current,

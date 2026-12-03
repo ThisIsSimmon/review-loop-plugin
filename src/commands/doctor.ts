@@ -7,6 +7,7 @@
  *
  * NG が 1 件でもあれば終了コード 1。
  */
+import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -20,6 +21,7 @@ import {
 import { readTextIfExists } from '../lib/fs';
 import { createGitRunner, findRepoRoot } from '../lib/git';
 import { runProcess } from '../lib/process';
+import { expandHome } from '../lib/reviewers/agy';
 import {
 	findActiveRuns,
 	listRunStates,
@@ -27,6 +29,12 @@ import {
 	workspaceFor,
 } from '../lib/state';
 import { errorMessage, parseFlags, scriptCommand } from '../lib/util';
+
+const pathExists = (path: string): Promise<boolean> =>
+	stat(path).then(
+		() => true,
+		() => false,
+	);
 
 export const MIN_BUN_VERSION = '1.3.0';
 
@@ -227,6 +235,40 @@ export const checkAgy = async (cwd: string): Promise<CheckResult[]> => {
 			: { label: 'agy のログインと利用枠', status: 'ok', detail: 'ログイン済み' },
 	);
 	return results;
+};
+
+/** agy.readPaths・agy.linkPaths が無い場所を指していないか（無い場所はレビューで飛ばすだけなので warn） */
+export const checkAgyAccess = async (
+	root: string,
+	config: Pick<ReviewLoopConfig, 'agy'>,
+	home: string = homedir(),
+): Promise<CheckResult> => {
+	const label = 'agy のサンドボックスに見せる場所';
+	const { readPaths, linkPaths } = config.agy;
+	if (readPaths.length === 0 && linkPaths.length === 0) {
+		return {
+			label,
+			status: 'warn',
+			detail: '指定なし。ホームの下（mise など）にある node や bun、node_modules などの依存がサンドボックスから見えず、agy はテストを流せないことが多い',
+			hint: `${PROJECT_CONFIG_PATH} の agy.readPaths にツールチェーンの場所、agy.linkPaths に node_modules などを足す`,
+		};
+	}
+	const missing: string[] = [];
+	for (const path of readPaths) {
+		if (!(await pathExists(expandHome(path, home)))) missing.push(`readPaths: ${path}`);
+	}
+	for (const path of linkPaths) {
+		if (!(await pathExists(join(root, path)))) missing.push(`linkPaths: ${path}`);
+	}
+	const summary = `読み取り ${readPaths.join(', ') || 'なし'} / リンク ${linkPaths.join(', ') || 'なし'}`;
+	return missing.length === 0
+		? { label, status: 'ok', detail: summary }
+		: {
+				label,
+				status: 'warn',
+				detail: [summary, '無い場所（レビューでは飛ばす）:', ...missing].join('\n'),
+				hint: 'ツールの置き場所を確かめるか、依存を入れる（bun install など）',
+			};
 };
 
 const REVIEWER_CHECKS: Record<ReviewerId, (cwd: string) => Promise<CheckResult[]>> = {
@@ -432,6 +474,9 @@ export const main = async (args: readonly string[]): Promise<void> => {
 		results.push(await checkHead(root));
 		const { result, config } = configCheck;
 		results.push(result, await checkAllowRule(root));
+		if (config?.reviewers.includes('agy')) {
+			results.push(await checkAgyAccess(root, config));
+		}
 		if (config !== null) {
 			const run = switches.has('--run-commands');
 			results.push(

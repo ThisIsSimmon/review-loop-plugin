@@ -1,7 +1,17 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdir, mkdtemp, readlink, realpath, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ProcessResult } from '../process';
 import type { ReviewerOutput } from '../review-result';
-import { buildAgyArgs, judgeAgyRun, parseAgyStream } from './agy';
+import {
+	buildAgyArgs,
+	buildAgySettings,
+	expandHome,
+	judgeAgyRun,
+	parseAgyStream,
+	prepareSandboxAccess,
+} from './agy';
 
 const output: ReviewerOutput = {
 	verdict: 'approve',
@@ -43,6 +53,7 @@ describe('buildAgyArgs', () => {
 				effort: null,
 				schemaPath: '/s.json',
 				timeoutMinutes: 30,
+				settingsPath: null,
 			}),
 		).toEqual([
 			'--sandbox',
@@ -61,8 +72,97 @@ describe('buildAgyArgs', () => {
 				effort: 'max',
 				schemaPath: '/s.json',
 				timeoutMinutes: 5,
-			}).slice(-5),
-		).toEqual(['--model', 'gemini-4-neon-high', '--effort', 'max', '-p']);
+				settingsPath: '/run/1.agy.agy-settings.json',
+			}).slice(-7),
+		).toEqual([
+			'--model',
+			'gemini-4-neon-high',
+			'--effort',
+			'max',
+			'--settings',
+			'/run/1.agy.agy-settings.json',
+			'-p',
+		]);
+	});
+});
+
+describe('expandHome', () => {
+	test('~ と ~/ だけをホームに置き換える', () => {
+		expect(expandHome('~', '/h')).toBe('/h');
+		expect(expandHome('~/.local/bin', '/h')).toBe('/h/.local/bin');
+		expect(expandHome('/opt/x', '/h')).toBe('/opt/x');
+		expect(expandHome('~other/x', '/h')).toBe('~other/x');
+	});
+});
+
+describe('prepareSandboxAccess', () => {
+	let base: string;
+	beforeEach(async () => {
+		base = await realpath(await mkdtemp(join(tmpdir(), 'agy-access-')));
+	});
+	afterEach(async () => {
+		await rm(base, { recursive: true, force: true });
+	});
+
+	test('readPaths は元の書き方と実体の両方を許可し、linkPaths はコピーにリンクを置いて実体を許可する。無い場所と、スナップショットにある場所は飛ばす', async () => {
+		const home = join(base, 'home');
+		const repo = join(base, 'repo');
+		const copy = join(base, 'copy');
+		await mkdir(join(home, 'tools'), { recursive: true });
+		await symlink(join(home, 'tools'), join(home, 'tools-link'));
+		await mkdir(join(repo, 'node_modules', 'pkg'), { recursive: true });
+		await mkdir(join(repo, 'packages', 'a', 'node_modules'), { recursive: true });
+		await mkdir(join(repo, 'vendor'), { recursive: true });
+		await mkdir(join(copy, 'vendor'), { recursive: true });
+
+		const access = await prepareSandboxAccess({
+			copyDir: copy,
+			repoRoot: repo,
+			readPaths: ['~/tools-link', '~/missing'],
+			linkPaths: ['node_modules', 'packages/a/node_modules', 'vendor', 'nothing'],
+			home,
+		});
+
+		expect(access.rules).toEqual([
+			`read_file(${home}/tools-link)`,
+			`read_file(${home}/tools)`,
+			`read_file(${repo}/node_modules)`,
+			`read_file(${repo}/packages/a/node_modules)`,
+		]);
+		expect(access.notes).toEqual([
+			'agy.readPaths の ~/missing が無いので、許可していません',
+			'agy.linkPaths の vendor はレビュー対象のスナップショットにあるので、リンクを置いていません',
+			'agy.linkPaths の nothing がリポジトリに無いので、リンクを置いていません',
+		]);
+		expect(await readlink(join(copy, 'node_modules'))).toBe(join(repo, 'node_modules'));
+		expect(await readlink(join(copy, 'packages', 'a', 'node_modules'))).toBe(
+			join(repo, 'packages', 'a', 'node_modules'),
+		);
+	});
+});
+
+describe('buildAgySettings', () => {
+	test('利用者の permissions（deny・ask を含む）を引き継ぎ、allow にルールを足す', () => {
+		expect(
+			buildAgySettings(
+				{
+					model: 'x',
+					permissions: {
+						allow: ['command(bun lint)'],
+						deny: ['read_file(/secret)'],
+					},
+				},
+				['read_file(/tools)'],
+			),
+		).toEqual({
+			permissions: {
+				allow: ['command(bun lint)', 'read_file(/tools)'],
+				deny: ['read_file(/secret)'],
+			},
+		});
+		expect(buildAgySettings(null, ['read_file(/tools)'])).toEqual({
+			permissions: { allow: ['read_file(/tools)'] },
+		});
 	});
 });
 

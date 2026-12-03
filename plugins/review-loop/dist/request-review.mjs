@@ -1,7 +1,7 @@
 // @bun
 // src/commands/request-review.ts
 import { access } from "fs/promises";
-import { join as join5 } from "path";
+import { join as join6 } from "path";
 
 // plugins/review-loop/skills/perform-code-review/SKILL.md
 var SKILL_default = `---
@@ -1015,13 +1015,17 @@ var DEFAULT_CONVENTION_FILES = [
 ];
 var RepoRelativePathSchema = pipe(string(), minLength(1), check((path) => !path.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(path) && !path.split(/[\\/]/).includes(".."), "\u30EA\u30DD\u30B8\u30C8\u30EA\u30EB\u30FC\u30C8\u304B\u3089\u306E\u76F8\u5BFE\u30D1\u30B9\u3067\u3001.. \u3092\u542B\u307E\u306A\u3044\u5F62\u306B\u3057\u3066\u304F\u3060\u3055\u3044"));
 var NonEmptyStringSchema = pipe(string(), minLength(1));
+var AgyReadPathSchema = pipe(string(), check((path) => path === "~" || path.startsWith("~/") || path.startsWith("/"), "\u7D76\u5BFE\u30D1\u30B9\u304B ~/ \u3067\u59CB\u307E\u308B\u30D1\u30B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044"), check((path) => !/[*()]/.test(path), "* \u3068\u62EC\u5F27\u306F\u4F7F\u3048\u307E\u305B\u3093\uFF08agy \u306E\u8A31\u53EF\u30EB\u30FC\u30EB\u306B 1 \u3064\u306E\u5834\u6240\u3068\u3057\u3066\u6E21\u3057\u307E\u3059\uFF09"));
+var AgyLinkPathSchema = pipe(RepoRelativePathSchema, check((path) => path.split(/[\\/]/)[0] !== ".git", ".git \u306E\u4E2D\u306F\u6307\u5B9A\u3067\u304D\u307E\u305B\u3093"));
 var CodexConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
   reasoningEffort: nullable(picklist(REASONING_EFFORTS))
 });
 var AgyConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
-  effort: nullable(picklist(AGY_EFFORTS))
+  effort: nullable(picklist(AGY_EFFORTS)),
+  readPaths: array(AgyReadPathSchema),
+  linkPaths: array(AgyLinkPathSchema)
 });
 var ReviewersSchema = pipe(array(picklist(REVIEWER_IDS)), minLength(1, "\u30EC\u30D3\u30E5\u30A2\u30FC\u3092 1 \u3064\u4EE5\u4E0A\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044"), check((ids) => new Set(ids).size === ids.length, "\u540C\u3058\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059"));
 var ReviewLoopConfigSchema = object({
@@ -1040,7 +1044,7 @@ var ReviewLoopConfigSchema = object({
 var DEFAULT_CONFIG2 = {
   reviewers: ["codex"],
   codex: { model: null, reasoningEffort: null },
-  agy: { model: null, effort: null },
+  agy: { model: null, effort: null, readPaths: [], linkPaths: [] },
   maxRounds: 5,
   autoCommit: false,
   timeoutMinutes: 30,
@@ -1098,12 +1102,14 @@ var applyConfigOverrides = (fileConfig, overrides) => {
   }
   return result.output;
 };
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var migrateStoredConfig = (raw) => {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+  if (!isRecord(raw))
     return raw;
   const record = raw;
-  if ("reviewers" in record || "codex" in record)
-    return raw;
+  if ("reviewers" in record || "codex" in record) {
+    return isRecord(record.agy) ? { ...record, agy: { ...DEFAULT_CONFIG2.agy, ...record.agy } } : raw;
+  }
   const { model = null, reasoningEffort = null, ...rest } = record;
   return {
     ...rest,
@@ -1145,6 +1151,9 @@ var describeReviewerConfig = (config, id) => {
 };
 var describeConfig = (config) => [
   `- \u30EC\u30D3\u30E5\u30A2\u30FC: ${config.reviewers.map((id) => describeReviewerConfig(config, id)).join("\u3001")}`,
+  ...config.reviewers.includes("agy") && (config.agy.readPaths.length > 0 || config.agy.linkPaths.length > 0) ? [
+    `- agy \u306E\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u898B\u305B\u308B\u5834\u6240: \u8AAD\u307F\u53D6\u308A ${config.agy.readPaths.join(", ") || "\u306A\u3057"} / \u30EA\u30F3\u30AF ${config.agy.linkPaths.join(", ") || "\u306A\u3057"}`
+  ] : [],
   `- \u8A2D\u5B9A: \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
   `- lint: ${config.lintCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"} / \u30C6\u30B9\u30C8: ${config.testCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"}`,
   `- \u7BC4\u56F2\u5916\u306E\u8A18\u9332\u5148: ${config.outOfScopeFile}`
@@ -1698,6 +1707,11 @@ var OUT_OF_SCOPE_TEMPLATE = `# \u7BC4\u56F2\u5916\u306E\u554F\u984C\u306E\u8A18\
 | --- | --- | --- | --- | --- | --- | --- |
 `;
 
+// src/lib/reviewers/agy.ts
+import { lstat, mkdir, realpath, symlink } from "fs/promises";
+import { homedir } from "os";
+import { dirname as dirname2, join as join5 } from "path";
+
 // src/lib/review-copy.ts
 import { mkdtemp as mkdtemp2, rm as rm2 } from "fs/promises";
 import { tmpdir as tmpdir2 } from "os";
@@ -1751,6 +1765,7 @@ var buildAgyArgs = (input) => [
   `${input.timeoutMinutes}m`,
   ...input.model === null ? [] : ["--model", input.model],
   ...input.effort === null ? [] : ["--effort", input.effort],
+  ...input.settingsPath === null ? [] : ["--settings", input.settingsPath],
   "-p"
 ];
 var KILL_GRACE_MS = 60000;
@@ -1831,20 +1846,76 @@ var judgeAgyRun = (run, timeoutMinutes) => {
   }
   return { notes, outcome: { ok: true, output: parsed.output } };
 };
+var expandHome = (path, home) => path === "~" ? home : path.startsWith("~/") ? join5(home, path.slice(2)) : path;
+var realpathOrNull = (path) => realpath(path).catch(() => null);
+var exists = (path) => lstat(path).then(() => true, () => false);
+var prepareSandboxAccess = async (input) => {
+  const rules = new Set;
+  const notes = [];
+  const allow = (...paths) => {
+    for (const path of paths)
+      rules.add(`read_file(${path})`);
+  };
+  for (const raw of input.readPaths) {
+    const path = expandHome(raw, input.home);
+    const real = await realpathOrNull(path);
+    if (real === null) {
+      notes.push(`agy.readPaths \u306E ${raw} \u304C\u7121\u3044\u306E\u3067\u3001\u8A31\u53EF\u3057\u3066\u3044\u307E\u305B\u3093`);
+      continue;
+    }
+    allow(path, real);
+  }
+  for (const path of input.linkPaths) {
+    const source = join5(input.repoRoot, path);
+    const real = await realpathOrNull(source);
+    if (real === null) {
+      notes.push(`agy.linkPaths \u306E ${path} \u304C\u30EA\u30DD\u30B8\u30C8\u30EA\u306B\u7121\u3044\u306E\u3067\u3001\u30EA\u30F3\u30AF\u3092\u7F6E\u3044\u3066\u3044\u307E\u305B\u3093`);
+      continue;
+    }
+    const target = join5(input.copyDir, path);
+    if (await exists(target)) {
+      notes.push(`agy.linkPaths \u306E ${path} \u306F\u30EC\u30D3\u30E5\u30FC\u5BFE\u8C61\u306E\u30B9\u30CA\u30C3\u30D7\u30B7\u30E7\u30C3\u30C8\u306B\u3042\u308B\u306E\u3067\u3001\u30EA\u30F3\u30AF\u3092\u7F6E\u3044\u3066\u3044\u307E\u305B\u3093`);
+      continue;
+    }
+    await mkdir(dirname2(target), { recursive: true });
+    await symlink(real, target);
+    allow(real);
+  }
+  return { rules: [...rules], notes };
+};
+var userAgySettingsPath = (home) => join5(home, ".gemini", "antigravity-cli", "settings.json");
+var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var buildAgySettings = (userSettings, rules) => {
+  const permissions = isRecord2(userSettings) && isRecord2(userSettings.permissions) ? userSettings.permissions : {};
+  const allow = Array.isArray(permissions.allow) ? permissions.allow : [];
+  return { permissions: { ...permissions, allow: [...allow, ...rules] } };
+};
+var readUserAgySettings = async (home) => {
+  const text = await readTextIfExists(userAgySettingsPath(home)).catch(() => null);
+  if (text === null)
+    return {};
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch {
+    return {};
+  }
+};
 var agyReviewer = {
   id: "agy",
   run: async (invocation) => {
-    const args = buildAgyArgs({
+    const settingsPath = `${invocation.filePrefix}.agy-settings.json`;
+    const describe = (args) => `agy ${args.join(" ")} "$(cat ${invocation.promptDisplayPath})"`;
+    const argsFor = (withSettings) => buildAgyArgs({
       model: invocation.model,
       effort: invocation.effort,
       schemaPath: invocation.schemaPath,
-      timeoutMinutes: invocation.timeoutMinutes
+      timeoutMinutes: invocation.timeoutMinutes,
+      settingsPath: withSettings ? settingsPath : null
     });
-    const commandLine = `agy ${args.join(" ")} "$(cat ${invocation.promptDisplayPath})"`;
-    const notStarted = (message) => ({
-      commandLine,
+    const notStarted = (message, notes = []) => ({
+      commandLine: describe(argsFor(false)),
       process: null,
-      notes: [],
+      notes,
       outcome: { ok: false, message }
     });
     let copy;
@@ -1854,6 +1925,27 @@ var agyReviewer = {
       return notStarted(`\u30EC\u30D3\u30E5\u30FC\u7528\u306E\u30B3\u30D4\u30FC\u3092\u4F5C\u308C\u307E\u305B\u3093: ${errorMessage(error)}`);
     }
     try {
+      const home = homedir();
+      let access;
+      try {
+        access = await prepareSandboxAccess({
+          copyDir: copy.dir,
+          repoRoot: invocation.repoRoot,
+          readPaths: invocation.sandbox.readPaths,
+          linkPaths: invocation.sandbox.linkPaths,
+          home
+        });
+        if (access.rules.length > 0) {
+          await writeJson(settingsPath, buildAgySettings(await readUserAgySettings(home), access.rules));
+        }
+      } catch (error) {
+        return notStarted(`agy \u306E\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u898B\u305B\u308B\u5834\u6240\u3092\u7528\u610F\u3067\u304D\u307E\u305B\u3093: ${errorMessage(error)}`);
+      }
+      const args = argsFor(access.rules.length > 0);
+      const accessNotes = [
+        ...access.rules.length === 0 ? [] : [`\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u8AAD\u307F\u53D6\u308A\u5C02\u7528\u3067\u898B\u305B\u308B\u5834\u6240: ${access.rules.join(" ")}`],
+        ...access.notes
+      ];
       let run;
       try {
         run = await runProcess("agy", [...args, invocation.prompt], {
@@ -1863,12 +1955,14 @@ var agyReviewer = {
           onSpawn: invocation.onSpawn
         });
       } catch (error) {
-        return notStarted(`agy \u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093: ${errorMessage(error)}`);
+        return notStarted(`agy \u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093: ${errorMessage(error)}`, accessNotes);
       }
+      const judged = judgeAgyRun(run, invocation.timeoutMinutes);
       return {
-        commandLine: `(cd ${copy.dir}) ${commandLine}`,
+        commandLine: `(cd ${copy.dir}) ${describe(args)}`,
         process: run,
-        ...judgeAgyRun(run, invocation.timeoutMinutes)
+        notes: [...accessNotes, ...judged.notes],
+        outcome: judged.outcome
       };
     } finally {
       await copy.remove();
@@ -2161,6 +2255,7 @@ var roundReviewerConfig = (config, values) => ({
     reasoningEffort: parseReasoningEffort(values.get("--effort")) ?? config.codex.reasoningEffort
   },
   agy: {
+    ...config.agy,
     model: values.get("--agy-model") ?? config.agy.model,
     effort: parseAgyEffort(values.get("--agy-effort")) ?? config.agy.effort
   }
@@ -2228,7 +2323,7 @@ var main = async (args) => {
     request,
     previousRound,
     reviewerGuide: stripFrontmatter(SKILL_default),
-    conventionFiles: await resolveConventionFiles(state.config, (path) => fileExists(join5(root, path))),
+    conventionFiles: await resolveConventionFiles(state.config, (path) => fileExists(join6(root, path))),
     lintCommand: state.config.lintCommand,
     testCommand: state.config.testCommand
   });
@@ -2291,6 +2386,10 @@ var main = async (args) => {
         model,
         effort,
         timeoutMinutes,
+        sandbox: {
+          readPaths: state.config.agy.readPaths,
+          linkPaths: state.config.agy.linkPaths
+        },
         onSpawn: (pid) => updateState((current) => ({
           ...current,
           reviewPids: { ...current.reviewPids, [id]: pid }

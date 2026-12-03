@@ -7,12 +7,21 @@
  * スナップショットを展開した使い捨てのクローン（review-copy.ts）で動かし、利用者の作業ツリー・ブランチ・stash・設定に
  * 書き込めないようにする。`--sandbox` でコマンドの届く範囲も絞る。
  *
+ * サンドボックスは許可していない場所を隠すので、そのままではホームの下（mise など）にある node や bun を起動できず、
+ * コピーに無い依存（node_modules）も使えない。設定の agy.readPaths を読み取り専用で見せ、agy.linkPaths は
+ * 元のリポジトリの同じ場所へのリンクをコピーに置いて読み取り専用で見せる（`--settings` で `read_file(...)` の許可ルールを渡す。
+ * 利用者自身の agy の許可ルールは引き継ぐ）。2026-12-03 実測で、これでこのリポジトリの `bun test` が agy の中で通った。
+ *
  * 失敗の判定は終了コードだけに頼らない。操作が拒否されて途中で終わっても、終了コード 0・status SUCCESS で
  * 空の応答を返すことがあるので、`--output-format stream-json` の結果行を読み、構造化された最終応答
  * （`structured_output`）が無いか、拒否された操作があれば（途中で打ち切られた不完全なレビューかもしれない）失敗にする。agy には `--ephemeral` に当たるものが無く、
  * レビューのたびに agy の会話履歴が 1 件ずつ残る。
  */
+import { lstat, mkdir, realpath, symlink } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import * as v from 'valibot';
+import { readTextIfExists, writeJson } from '../fs';
 import { withoutGitLocalEnv } from '../git';
 import { type ProcessResult, runProcess } from '../process';
 import { createReviewCopy, type ReviewCopy } from '../review-copy';
@@ -25,6 +34,8 @@ export type AgyArgsInput = {
 	effort: string | null;
 	schemaPath: string;
 	timeoutMinutes: number;
+	/** `--settings` に渡す設定ファイル。null なら付けない */
+	settingsPath: string | null;
 };
 
 /** 依頼文は最後の `-p` の値として渡す（`-p` の直後に別のフラグを置くと、それを依頼文と取り違える） */
@@ -39,6 +50,7 @@ export const buildAgyArgs = (input: AgyArgsInput): string[] => [
 	`${input.timeoutMinutes}m`,
 	...(input.model === null ? [] : ['--model', input.model]),
 	...(input.effort === null ? [] : ['--effort', input.effort]),
+	...(input.settingsPath === null ? [] : ['--settings', input.settingsPath]),
 	'-p',
 ];
 
@@ -152,20 +164,124 @@ export const judgeAgyRun = (
 	return { notes, outcome: { ok: true, output: parsed.output } };
 };
 
+/** `~` と `~/...` を home に置き換える */
+export const expandHome = (path: string, home: string): string =>
+	path === '~' ? home : path.startsWith('~/') ? join(home, path.slice(2)) : path;
+
+const realpathOrNull = (path: string): Promise<string | null> =>
+	realpath(path).catch(() => null);
+
+const exists = (path: string): Promise<boolean> =>
+	lstat(path).then(
+		() => true,
+		() => false,
+	);
+
+export type SandboxAccess = {
+	/** `read_file(...)` の許可ルール */
+	rules: string[];
+	/** ログに添える補足（飛ばした場所など） */
+	notes: string[];
+};
+
+/**
+ * readPaths と linkPaths から、サンドボックスに見せる場所の許可ルールを作り、linkPaths のリンクをコピーに置く。
+ * サンドボックスはリンクをたどった先の実体で判定するので、実体のパスを許可する（agy 自身のファイル操作用に、元の書き方のパスも足す）。
+ * 無い場所は飛ばして補足に書く（チームの人によってツールの置き場所が違っても、レビューは止めない）。
+ */
+export const prepareSandboxAccess = async (input: {
+	copyDir: string;
+	repoRoot: string;
+	readPaths: readonly string[];
+	linkPaths: readonly string[];
+	home: string;
+}): Promise<SandboxAccess> => {
+	const rules = new Set<string>();
+	const notes: string[] = [];
+	const allow = (...paths: string[]) => {
+		for (const path of paths) rules.add(`read_file(${path})`);
+	};
+	for (const raw of input.readPaths) {
+		const path = expandHome(raw, input.home);
+		const real = await realpathOrNull(path);
+		if (real === null) {
+			notes.push(`agy.readPaths の ${raw} が無いので、許可していません`);
+			continue;
+		}
+		allow(path, real);
+	}
+	for (const path of input.linkPaths) {
+		const source = join(input.repoRoot, path);
+		const real = await realpathOrNull(source);
+		if (real === null) {
+			notes.push(`agy.linkPaths の ${path} がリポジトリに無いので、リンクを置いていません`);
+			continue;
+		}
+		const target = join(input.copyDir, path);
+		if (await exists(target)) {
+			notes.push(
+				`agy.linkPaths の ${path} はレビュー対象のスナップショットにあるので、リンクを置いていません`,
+			);
+			continue;
+		}
+		await mkdir(dirname(target), { recursive: true });
+		await symlink(real, target);
+		allow(real);
+	}
+	return { rules: [...rules], notes };
+};
+
+/** 利用者の agy の設定ファイル（許可ルールを引き継ぐため） */
+const userAgySettingsPath = (home: string): string =>
+	join(home, '.gemini', 'antigravity-cli', 'settings.json');
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * `--settings` に渡す設定。利用者の設定の `permissions`（deny や ask を含む）に、allow のルールを足したもの。
+ * `--settings` が利用者の permissions を置き換えても、利用者の deny が外れないようにする
+ */
+export const buildAgySettings = (
+	userSettings: unknown,
+	rules: readonly string[],
+): { permissions: Record<string, unknown> } => {
+	const permissions =
+		isRecord(userSettings) && isRecord(userSettings.permissions)
+			? userSettings.permissions
+			: {};
+	const allow = Array.isArray(permissions.allow) ? permissions.allow : [];
+	return { permissions: { ...permissions, allow: [...allow, ...rules] } };
+};
+
+const readUserAgySettings = async (home: string): Promise<unknown> => {
+	const text = await readTextIfExists(userAgySettingsPath(home)).catch(() => null);
+	if (text === null) return {};
+	try {
+		return JSON.parse(text.replace(/^\uFEFF/, ''));
+	} catch {
+		return {};
+	}
+};
+
 export const agyReviewer: Reviewer = {
 	id: 'agy',
 	run: async (invocation) => {
-		const args = buildAgyArgs({
-			model: invocation.model,
-			effort: invocation.effort,
-			schemaPath: invocation.schemaPath,
-			timeoutMinutes: invocation.timeoutMinutes,
-		});
-		const commandLine = `agy ${args.join(' ')} "$(cat ${invocation.promptDisplayPath})"`;
-		const notStarted = (message: string): ReviewerAttempt => ({
-			commandLine,
+		const settingsPath = `${invocation.filePrefix}.agy-settings.json`;
+		const describe = (args: readonly string[]) =>
+			`agy ${args.join(' ')} "$(cat ${invocation.promptDisplayPath})"`;
+		const argsFor = (withSettings: boolean) =>
+			buildAgyArgs({
+				model: invocation.model,
+				effort: invocation.effort,
+				schemaPath: invocation.schemaPath,
+				timeoutMinutes: invocation.timeoutMinutes,
+				settingsPath: withSettings ? settingsPath : null,
+			});
+		const notStarted = (message: string, notes: string[] = []): ReviewerAttempt => ({
+			commandLine: describe(argsFor(false)),
 			process: null,
-			notes: [],
+			notes,
 			outcome: { ok: false, message },
 		});
 		let copy: ReviewCopy;
@@ -181,6 +297,34 @@ export const agyReviewer: Reviewer = {
 			);
 		}
 		try {
+			const home = homedir();
+			let access: SandboxAccess;
+			try {
+				access = await prepareSandboxAccess({
+					copyDir: copy.dir,
+					repoRoot: invocation.repoRoot,
+					readPaths: invocation.sandbox.readPaths,
+					linkPaths: invocation.sandbox.linkPaths,
+					home,
+				});
+				if (access.rules.length > 0) {
+					await writeJson(
+						settingsPath,
+						buildAgySettings(await readUserAgySettings(home), access.rules),
+					);
+				}
+			} catch (error) {
+				return notStarted(
+					`agy のサンドボックスに見せる場所を用意できません: ${errorMessage(error)}`,
+				);
+			}
+			const args = argsFor(access.rules.length > 0);
+			const accessNotes = [
+				...(access.rules.length === 0
+					? []
+					: [`サンドボックスに読み取り専用で見せる場所: ${access.rules.join(' ')}`]),
+				...access.notes,
+			];
 			let run: ProcessResult;
 			try {
 				run = await runProcess('agy', [...args, invocation.prompt], {
@@ -190,12 +334,17 @@ export const agyReviewer: Reviewer = {
 					onSpawn: invocation.onSpawn,
 				});
 			} catch (error) {
-				return notStarted(`agy を起動できません: ${errorMessage(error)}`);
+				return notStarted(
+					`agy を起動できません: ${errorMessage(error)}`,
+					accessNotes,
+				);
 			}
+			const judged = judgeAgyRun(run, invocation.timeoutMinutes);
 			return {
-				commandLine: `(cd ${copy.dir}) ${commandLine}`,
+				commandLine: `(cd ${copy.dir}) ${describe(args)}`,
 				process: run,
-				...judgeAgyRun(run, invocation.timeoutMinutes),
+				notes: [...accessNotes, ...judged.notes],
+				outcome: judged.outcome,
 			};
 		} finally {
 			await copy.remove();

@@ -60,7 +60,12 @@ describe('レビュアーの設定', () => {
 		);
 		expect(config.reviewers).toEqual(['codex', 'agy']);
 		expect(config.codex).toEqual({ model: null, reasoningEffort: 'high' });
-		expect(config.agy).toEqual({ model: 'gemini-4-neon-high', effort: 'max' });
+		expect(config.agy).toEqual({
+			model: 'gemini-4-neon-high',
+			effort: 'max',
+			readPaths: [],
+			linkPaths: [],
+		});
 		expect(describeConfig(config)[0]).toBe(
 			'- レビュアー: Codex（モデル 既定 / effort high）、agy（モデル gemini-4-neon-high / effort max）',
 		);
@@ -115,10 +120,56 @@ describe('レビュアーの設定', () => {
 			...DEFAULT_CONFIG,
 			codex: { model: 'gpt-5.5', reasoningEffort: 'high' },
 		});
-		expect(migrateStoredConfig(DEFAULT_CONFIG)).toBe(DEFAULT_CONFIG);
+		expect(migrateStoredConfig(DEFAULT_CONFIG)).toEqual(DEFAULT_CONFIG);
+		// readPaths・linkPaths が無かった頃（0.4.0）の Run
+		expect(
+			migrateStoredConfig({
+				...DEFAULT_CONFIG,
+				agy: { model: 'm', effort: null },
+			}),
+		).toEqual({ ...DEFAULT_CONFIG, agy: { ...DEFAULT_CONFIG.agy, model: 'm' } });
 		void reviewers;
 		void codex;
 		void agy;
+	});
+});
+
+describe('agy のサンドボックスに見せる場所', () => {
+	test('readPaths は絶対パスか ~/ 始まり、linkPaths はリポジトリ内の相対パス（.git は不可）だけを受け付ける', () => {
+		const config = applyConfigOverrides(
+			{
+				agy: {
+					readPaths: ['~/.local/share/mise', '/opt/homebrew'],
+					linkPaths: ['node_modules', 'packages/a/node_modules'],
+				},
+			},
+			{},
+		);
+		expect(config.agy.readPaths).toEqual(['~/.local/share/mise', '/opt/homebrew']);
+		expect(config.agy.linkPaths).toEqual(['node_modules', 'packages/a/node_modules']);
+		for (const readPath of ['relative/bin', '~other', '*', '/a(b)', ''])
+			expect(() =>
+				applyConfigOverrides({ agy: { readPaths: [readPath] } }, {}),
+			).toThrow('.claude/review-loop.json の形式が不正です');
+		for (const linkPath of ['/abs', '../x', '.git', '.git/hooks'])
+			expect(() =>
+				applyConfigOverrides({ agy: { linkPaths: [linkPath] } }, {}),
+			).toThrow('.claude/review-loop.json の形式が不正です');
+	});
+
+	test('agy が有効で指定があるときだけ、設定の要約に載せる', () => {
+		const line = '- agy のサンドボックスに見せる場所: 読み取り ~/.local/bin / リンク なし';
+		expect(
+			describeConfig(
+				applyConfigOverrides(
+					{ reviewers: ['agy'], agy: { readPaths: ['~/.local/bin'] } },
+					{},
+				),
+			),
+		).toContain(line);
+		expect(
+			describeConfig(applyConfigOverrides({ agy: { readPaths: ['~/.local/bin'] } }, {})),
+		).not.toContain(line);
 	});
 });
 

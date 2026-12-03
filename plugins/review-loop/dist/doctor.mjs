@@ -1,7 +1,8 @@
 // @bun
 // src/commands/doctor.ts
-import { homedir } from "os";
-import { join as join4 } from "path";
+import { stat } from "fs/promises";
+import { homedir as homedir2 } from "os";
+import { join as join6 } from "path";
 
 // src/lib/config.ts
 import { join } from "path";
@@ -856,13 +857,17 @@ var DEFAULT_CONVENTION_FILES = [
 ];
 var RepoRelativePathSchema = pipe(string(), minLength(1), check((path) => !path.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(path) && !path.split(/[\\/]/).includes(".."), "\u30EA\u30DD\u30B8\u30C8\u30EA\u30EB\u30FC\u30C8\u304B\u3089\u306E\u76F8\u5BFE\u30D1\u30B9\u3067\u3001.. \u3092\u542B\u307E\u306A\u3044\u5F62\u306B\u3057\u3066\u304F\u3060\u3055\u3044"));
 var NonEmptyStringSchema = pipe(string(), minLength(1));
+var AgyReadPathSchema = pipe(string(), check((path) => path === "~" || path.startsWith("~/") || path.startsWith("/"), "\u7D76\u5BFE\u30D1\u30B9\u304B ~/ \u3067\u59CB\u307E\u308B\u30D1\u30B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044"), check((path) => !/[*()]/.test(path), "* \u3068\u62EC\u5F27\u306F\u4F7F\u3048\u307E\u305B\u3093\uFF08agy \u306E\u8A31\u53EF\u30EB\u30FC\u30EB\u306B 1 \u3064\u306E\u5834\u6240\u3068\u3057\u3066\u6E21\u3057\u307E\u3059\uFF09"));
+var AgyLinkPathSchema = pipe(RepoRelativePathSchema, check((path) => path.split(/[\\/]/)[0] !== ".git", ".git \u306E\u4E2D\u306F\u6307\u5B9A\u3067\u304D\u307E\u305B\u3093"));
 var CodexConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
   reasoningEffort: nullable(picklist(REASONING_EFFORTS))
 });
 var AgyConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
-  effort: nullable(picklist(AGY_EFFORTS))
+  effort: nullable(picklist(AGY_EFFORTS)),
+  readPaths: array(AgyReadPathSchema),
+  linkPaths: array(AgyLinkPathSchema)
 });
 var ReviewersSchema = pipe(array(picklist(REVIEWER_IDS)), minLength(1, "\u30EC\u30D3\u30E5\u30A2\u30FC\u3092 1 \u3064\u4EE5\u4E0A\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044"), check((ids) => new Set(ids).size === ids.length, "\u540C\u3058\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059"));
 var ReviewLoopConfigSchema = object({
@@ -881,7 +886,7 @@ var ReviewLoopConfigSchema = object({
 var DEFAULT_CONFIG2 = {
   reviewers: ["codex"],
   codex: { model: null, reasoningEffort: null },
-  agy: { model: null, effort: null },
+  agy: { model: null, effort: null, readPaths: [], linkPaths: [] },
   maxRounds: 5,
   autoCommit: false,
   timeoutMinutes: 30,
@@ -939,12 +944,14 @@ var applyConfigOverrides = (fileConfig, overrides) => {
   }
   return result.output;
 };
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var migrateStoredConfig = (raw) => {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+  if (!isRecord(raw))
     return raw;
   const record = raw;
-  if ("reviewers" in record || "codex" in record)
-    return raw;
+  if ("reviewers" in record || "codex" in record) {
+    return isRecord(record.agy) ? { ...record, agy: { ...DEFAULT_CONFIG2.agy, ...record.agy } } : raw;
+  }
   const { model = null, reasoningEffort = null, ...rest } = record;
   return {
     ...rest,
@@ -986,6 +993,9 @@ var describeReviewerConfig = (config, id) => {
 };
 var describeConfig = (config) => [
   `- \u30EC\u30D3\u30E5\u30A2\u30FC: ${config.reviewers.map((id) => describeReviewerConfig(config, id)).join("\u3001")}`,
+  ...config.reviewers.includes("agy") && (config.agy.readPaths.length > 0 || config.agy.linkPaths.length > 0) ? [
+    `- agy \u306E\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u898B\u305B\u308B\u5834\u6240: \u8AAD\u307F\u53D6\u308A ${config.agy.readPaths.join(", ") || "\u306A\u3057"} / \u30EA\u30F3\u30AF ${config.agy.linkPaths.join(", ") || "\u306A\u3057"}`
+  ] : [],
   `- \u8A2D\u5B9A: \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
   `- lint: ${config.lintCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"} / \u30C6\u30B9\u30C8: ${config.testCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"}`,
   `- \u7BC4\u56F2\u5916\u306E\u8A18\u9332\u5148: ${config.outOfScopeFile}`
@@ -1125,9 +1135,55 @@ var isIgnored = async (git, path) => {
   throw new Error(`git check-ignore ${path} \u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08exit ${result.exitCode}\uFF09: ${result.stderr.trim()}`);
 };
 
+// src/lib/reviewers/agy.ts
+import { lstat, mkdir, realpath, symlink } from "fs/promises";
+import { homedir } from "os";
+import { dirname as dirname2, join as join5 } from "path";
+
+// src/lib/review-copy.ts
+import { mkdtemp as mkdtemp2, rm as rm2 } from "fs/promises";
+import { tmpdir as tmpdir2 } from "os";
+import { join as join3 } from "path";
+var NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
+var REVIEW_COPY_PREFIX = "review-loop-copy-";
+var createReviewCopy = async (git, repoRoot, tree) => {
+  const head = await revParse(git, "HEAD");
+  const base = await mkdtemp2(join3(tmpdir2(), REVIEW_COPY_PREFIX));
+  const dir = join3(base, "repo");
+  const remove = async () => {
+    await rm2(base, { recursive: true, force: true }).catch(() => {});
+  };
+  try {
+    await runGitOrThrow(git, [
+      ...NO_HOOKS,
+      "clone",
+      "--quiet",
+      "--shared",
+      "--no-checkout",
+      repoRoot,
+      dir
+    ]);
+    const copy = createGitRunner(dir);
+    await runGitOrThrow(copy, ["remote", "remove", "origin"]);
+    await runGitOrThrow(copy, ["update-ref", "--no-deref", "HEAD", head]);
+    await runGitOrThrow(copy, [
+      ...NO_HOOKS,
+      "restore",
+      `--source=${tree}`,
+      "--worktree",
+      "--staged",
+      ":/"
+    ]);
+  } catch (error) {
+    await remove();
+    throw error;
+  }
+  return { dir, remove };
+};
+
 // src/lib/state.ts
 import { readdir } from "fs/promises";
-import { isAbsolute, join as join3 } from "path";
+import { isAbsolute, join as join4 } from "path";
 var WORK_DIR_RELATIVE = ".tmp/review-loop";
 var CLAUDE_SESSION_ID_ENV = "CLAUDE_CODE_SESSION_ID";
 var STATE_FILE_NAME = "state.json";
@@ -1199,7 +1255,7 @@ var RunStateObjectSchema = object({
 var RunStateSchema = pipe(unknown(), transform(migrateStoredState), RunStateObjectSchema);
 var workspaceFor = (root) => ({
   root,
-  workDir: join3(root, WORK_DIR_RELATIVE)
+  workDir: join4(root, WORK_DIR_RELATIVE)
 });
 var buildRunId = (now, timeZone) => {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
@@ -1215,10 +1271,10 @@ var buildRunId = (now, timeZone) => {
   return `${parts.year}-${parts.month}-${parts.day}.${parts.hour}${parts.minute}${parts.second}`;
 };
 var roundFileName = (round, kind) => `${round}.${kind}`;
-var runFilePath = (workDir, runId, fileName) => join3(workDir, runId, fileName);
+var runFilePath = (workDir, runId, fileName) => join4(workDir, runId, fileName);
 var runFileDisplayPath = (runId, fileName) => `${WORK_DIR_RELATIVE}/${runId}/${fileName}`;
 var ensureWorkDir = async (workDir) => {
-  const ignorePath = join3(workDir, ".gitignore");
+  const ignorePath = join4(workDir, ".gitignore");
   if (await readTextIfExists(ignorePath) === null) {
     await writeText(ignorePath, `*
 `);
@@ -1318,9 +1374,362 @@ var resolveWorkspace = async (cwd = process.cwd()) => {
   }
   return workspaceFor(root);
 };
-var resolveRepoPath = (root, path) => isAbsolute(path) ? path : join3(root, path);
+var resolveRepoPath = (root, path) => isAbsolute(path) ? path : join4(root, path);
+
+// src/lib/review-result.ts
+var REVIEW_VERDICTS = ["approve", "needs_attention"];
+var FINDING_SEVERITIES = ["critical", "important", "minor"];
+var FINDING_SCOPES = ["change", "pre_existing"];
+var EVIDENCE_KINDS = ["source", "measured", "inferred"];
+var SCOPE_LABELS = {
+  change: "\u4ECA\u56DE\u306E\u5909\u66F4",
+  pre_existing: "\u5909\u66F4\u524D\u304B\u3089\u306E\u554F\u984C"
+};
+var EVIDENCE_LABELS = {
+  source: "\u30BD\u30FC\u30B9\u78BA\u8A8D",
+  measured: "\u5B9F\u6E2C",
+  inferred: "\u63A8\u6E2C"
+};
+var LineNumberSchema = pipe(number(), integer(), minValue(0));
+var ReviewerFindingSchema = object({
+  severity: picklist(FINDING_SEVERITIES),
+  scope: picklist(FINDING_SCOPES),
+  title: pipe(string(), minLength(1)),
+  file: pipe(string(), minLength(1)),
+  line_start: LineNumberSchema,
+  line_end: LineNumberSchema,
+  body: pipe(string(), minLength(1)),
+  recommendation: string(),
+  evidence: picklist(EVIDENCE_KINDS)
+});
+var ReviewerOutputSchema = object({
+  verdict: picklist(REVIEW_VERDICTS),
+  summary: string(),
+  findings: array(ReviewerFindingSchema),
+  tests_run: array(string()),
+  unverified: array(string())
+});
+var ReviewerRunSchema = object({
+  reviewer: picklist(REVIEWER_IDS),
+  tree: ObjectNameSchema,
+  previousTree: nullable(ObjectNameSchema),
+  model: nullable(string()),
+  effort: nullable(string()),
+  reviewedAt: pipe(string(), isoTimestamp()),
+  elapsedSeconds: pipe(number(), minValue(0)),
+  output: ReviewerOutputSchema
+});
+var FINDING_ID_PATTERN = /^R\d+-\d+$/;
+var ReviewFindingSchema = object({
+  id: pipe(string(), regex(FINDING_ID_PATTERN)),
+  reviewer: optional(picklist(REVIEWER_IDS), "codex"),
+  ...ReviewerFindingSchema.entries
+});
+var ReviewerSummarySchema = object({
+  reviewer: picklist(REVIEWER_IDS),
+  model: nullable(string()),
+  effort: nullable(string()),
+  verdict: picklist(REVIEW_VERDICTS),
+  summary: string(),
+  testsRun: array(string()),
+  unverified: array(string()),
+  findingCount: pipe(number(), integer(), minValue(0))
+});
+var ReviewResultSchema = object({
+  runId: string(),
+  round: pipe(number(), integer(), minValue(1)),
+  tree: ObjectNameSchema,
+  previousTree: nullable(ObjectNameSchema),
+  reviewedAt: pipe(string(), isoTimestamp()),
+  verdict: picklist(REVIEW_VERDICTS),
+  findings: array(ReviewFindingSchema),
+  reviews: optional(array(ReviewerSummarySchema), [])
+});
+var buildFindingId = (round, index) => `R${round}-${index}`;
+var mergeReviewerRuns = (runs, meta) => {
+  const findings = runs.flatMap((run) => run.output.findings.map((finding) => ({
+    reviewer: run.reviewer,
+    ...finding
+  })));
+  return {
+    ...meta,
+    verdict: runs.some((run) => run.output.verdict === "needs_attention") ? "needs_attention" : "approve",
+    findings: findings.map((finding, index) => ({
+      id: buildFindingId(meta.round, index + 1),
+      ...finding
+    })),
+    reviews: runs.map((run) => ({
+      reviewer: run.reviewer,
+      model: run.model,
+      effort: run.effort,
+      verdict: run.output.verdict,
+      summary: run.output.summary,
+      testsRun: run.output.tests_run,
+      unverified: run.output.unverified,
+      findingCount: run.output.findings.length
+    }))
+  };
+};
+var SAME_PLACE_LINE_DISTANCE = 2;
+var isSamePlace = (a, b) => a.line_start > 0 && b.line_start > 0 && Math.abs(a.line_start - b.line_start) <= SAME_PLACE_LINE_DISTANCE && a.line_start <= Math.max(b.line_start, b.line_end) && b.line_start <= Math.max(a.line_start, a.line_end);
+var findOverlappingFindings = (finding, findings) => findings.filter((other) => other.reviewer !== finding.reviewer && other.file === finding.file && isSamePlace(finding, other));
+var countBySeverity = (findings) => ({
+  critical: findings.filter((finding) => finding.severity === "critical").length,
+  important: findings.filter((finding) => finding.severity === "important").length,
+  minor: findings.filter((finding) => finding.severity === "minor").length
+});
+var listOrNone = (items) => items.length === 0 ? ["- \u306A\u3057"] : items.map((item) => `- ${item}`);
+var reviewerLabel = (id) => REVIEWER_LABELS[id];
+var renderReviewResult = (result) => {
+  const counts = countBySeverity(result.findings);
+  const multiple = result.reviews.length > 1;
+  const lines = [
+    `## \u30EC\u30D3\u30E5\u30FC\u7D50\u679C\uFF08Run ${result.runId} / \u30E9\u30A6\u30F3\u30C9 ${result.round}\uFF09`,
+    `- \u5224\u5B9A: ${result.verdict}\uFF08\u6240\u898B ${result.findings.length} \u4EF6: critical ${counts.critical} / important ${counts.important} / minor ${counts.minor}\uFF09`
+  ];
+  for (const review of result.reviews) {
+    lines.push(`- ${reviewerLabel(review.reviewer)}: ${review.verdict}\uFF08\u6240\u898B ${review.findingCount} \u4EF6 / \u30E2\u30C7\u30EB ${review.model ?? "\u65E2\u5B9A"} / effort ${review.effort ?? "\u65E2\u5B9A"}\uFF09`, `  - \u8981\u7D04: ${review.summary}`);
+  }
+  if (result.findings.length > 0) {
+    lines.push("", "### \u6240\u898B");
+    if (multiple) {
+      lines.push("", "\u8907\u6570\u306E\u30EC\u30D3\u30E5\u30A2\u30FC\u306E\u6240\u898B\u3092 1 \u3064\u306E\u4E00\u89A7\u306B\u3057\u3066\u3044\u308B\u3002\u300C\u540C\u3058\u7B87\u6240\u300D\u306F\u5225\u306E\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u540C\u3058\u30D5\u30A1\u30A4\u30EB\u306E\u307B\u307C\u540C\u3058\u884C\u306B\u51FA\u3057\u305F\u6240\u898B\u3067\u3001\u540C\u3058\u554F\u984C\u304B\u3069\u3046\u304B\u306F\u73FE\u7269\u3067\u5224\u65AD\u3059\u308B\uFF08\u540C\u3058\u554F\u984C\u306A\u3089\u540C\u3058\u5224\u5B9A\u306B\u3057\u3001\u30E1\u30E2\u306B\u76F8\u624B\u306E ID \u3092\u66F8\u304F\uFF09\u3002");
+    }
+    for (const finding of result.findings) {
+      const overlapping = findOverlappingFindings(finding, result.findings);
+      lines.push("", `#### ${finding.id} [${finding.severity}] ${finding.title}${multiple ? `\uFF08${reviewerLabel(finding.reviewer)}\uFF09` : ""}`, `- \u5BFE\u8C61: ${finding.file}:${finding.line_start}-${finding.line_end}\uFF08${SCOPE_LABELS[finding.scope]}\uFF09`, `- \u5185\u5BB9: ${finding.body}`, `- \u63A8\u5968: ${finding.recommendation || "\u306A\u3057"}`, `- \u6839\u62E0\u306E\u51FA\u6240: ${EVIDENCE_LABELS[finding.evidence]}`);
+      if (overlapping.length > 0) {
+        lines.push(`- \u540C\u3058\u7B87\u6240: ${overlapping.map((other) => `${other.id}\uFF08${reviewerLabel(other.reviewer)}\uFF09`).join("\u3001")}`);
+      }
+    }
+  }
+  for (const review of result.reviews) {
+    const label = reviewerLabel(review.reviewer);
+    lines.push("", `### ${label} \u304C\u5B9F\u884C\u3057\u305F\u30C6\u30B9\u30C8`, ...listOrNone(review.testsRun), "", `### ${label} \u304C\u78BA\u8A8D\u3067\u304D\u306A\u304B\u3063\u305F\u3053\u3068`, ...listOrNone(review.unverified));
+  }
+  return lines.join(`
+`);
+};
+
+// src/lib/reviewers/agy.ts
+var buildAgyArgs = (input) => [
+  "--sandbox",
+  "--disable-slash-commands",
+  "--output-format",
+  "stream-json",
+  "--json-schema",
+  input.schemaPath,
+  "--print-timeout",
+  `${input.timeoutMinutes}m`,
+  ...input.model === null ? [] : ["--model", input.model],
+  ...input.effort === null ? [] : ["--effort", input.effort],
+  ...input.settingsPath === null ? [] : ["--settings", input.settingsPath],
+  "-p"
+];
+var KILL_GRACE_MS = 60000;
+var PRINT_TIMEOUT_EXIT_CODE = 3;
+var AgyResultSchema = object({
+  status: string(),
+  response: optional(string()),
+  error: optional(string()),
+  finished_reason: optional(string()),
+  structured_output: optional(unknown()),
+  denied_actions: optional(array(object({
+    action: optional(string()),
+    display_name: optional(string())
+  })))
+});
+var parseAgyStream = (stdout) => {
+  let result = null;
+  const commands = [];
+  for (const line of stdout.split(`
+`)) {
+    if (line.trim() === "")
+      continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof event !== "object" || event === null)
+      continue;
+    const record = event;
+    if (record.event === "result") {
+      const parsed = safeParse(AgyResultSchema, record.result);
+      if (parsed.success)
+        result = parsed.output;
+      continue;
+    }
+    const step = record.step_update;
+    const command = step?.tool_info?.parameters?.CommandLine;
+    if (step?.state === "DONE" && typeof command === "string") {
+      commands.push(command);
+    }
+  }
+  return { result, commands };
+};
+var judgeAgyRun = (run, timeoutMinutes) => {
+  const { result, commands } = parseAgyStream(run.stdout);
+  const denied = (result?.denied_actions ?? []).map((item) => item.display_name ?? item.action ?? "\u4E0D\u660E");
+  const notes = [
+    `\u5B9F\u884C\u3057\u305F\u30B3\u30DE\u30F3\u30C9: ${commands.length === 0 ? "\u306A\u3057" : commands.join(" / ")}`,
+    ...denied.length === 0 ? [] : [`\u62D2\u5426\u3055\u308C\u305F\u64CD\u4F5C: ${denied.join("\u3001")}`]
+  ];
+  const failed = (message) => ({
+    notes,
+    outcome: { ok: false, message }
+  });
+  if (run.timedOut || run.exitCode === PRINT_TIMEOUT_EXIT_CODE) {
+    return failed(`agy \u306E\u30EC\u30D3\u30E5\u30FC\u3092 ${timeoutMinutes} \u5206\u3067\u6253\u3061\u5207\u308A\u307E\u3057\u305F`);
+  }
+  if (run.exitCode !== 0) {
+    return failed(`agy \u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08exit ${run.exitCode}\uFF09`);
+  }
+  if (result === null) {
+    return failed("agy \u306E\u51FA\u529B\u306B\u7D50\u679C\uFF08result \u30A4\u30D9\u30F3\u30C8\uFF09\u304C\u3042\u308A\u307E\u305B\u3093");
+  }
+  if (result.status !== "SUCCESS" || result.finished_reason !== undefined) {
+    return failed(`agy \u304C\u6700\u5F8C\u307E\u3067\u7D42\u308F\u308A\u307E\u305B\u3093\u3067\u3057\u305F\uFF08status ${result.status}${result.finished_reason === undefined ? "" : ` / ${result.finished_reason}`}${result.error ? `: ${result.error}` : ""}\uFF09`);
+  }
+  if (denied.length > 0) {
+    return failed(`agy \u304C\u8A31\u53EF\u3055\u308C\u3066\u3044\u306A\u3044\u64CD\u4F5C\uFF08${denied.join("\u3001")}\uFF09\u3092\u8A66\u307F\u3001\u30EC\u30D3\u30E5\u30FC\u304C\u9014\u4E2D\u3067\u7D42\u308F\u3063\u305F\u304A\u305D\u308C\u304C\u3042\u308A\u307E\u3059\u3002\u540C\u3058\u30B3\u30DE\u30F3\u30C9\u3067\u518D\u5B9F\u884C\u3059\u308B\u304B\u3001\u4F9D\u983C\u8005\u306B\u5831\u544A\u3057\u3066\u304F\u3060\u3055\u3044`);
+  }
+  if (result.structured_output === undefined) {
+    return failed("agy \u306E\u5FDC\u7B54\u306B\u69CB\u9020\u5316\u3055\u308C\u305F\u6700\u7D42\u5FDC\u7B54\uFF08structured_output\uFF09\u304C\u3042\u308A\u307E\u305B\u3093");
+  }
+  const parsed = safeParse(ReviewerOutputSchema, result.structured_output);
+  if (!parsed.success) {
+    return failed(`agy \u306E\u6700\u7D42\u5FDC\u7B54\u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059: ${formatIssues(parsed.issues)}`);
+  }
+  return { notes, outcome: { ok: true, output: parsed.output } };
+};
+var expandHome = (path, home) => path === "~" ? home : path.startsWith("~/") ? join5(home, path.slice(2)) : path;
+var realpathOrNull = (path) => realpath(path).catch(() => null);
+var exists = (path) => lstat(path).then(() => true, () => false);
+var prepareSandboxAccess = async (input) => {
+  const rules = new Set;
+  const notes = [];
+  const allow = (...paths) => {
+    for (const path of paths)
+      rules.add(`read_file(${path})`);
+  };
+  for (const raw of input.readPaths) {
+    const path = expandHome(raw, input.home);
+    const real = await realpathOrNull(path);
+    if (real === null) {
+      notes.push(`agy.readPaths \u306E ${raw} \u304C\u7121\u3044\u306E\u3067\u3001\u8A31\u53EF\u3057\u3066\u3044\u307E\u305B\u3093`);
+      continue;
+    }
+    allow(path, real);
+  }
+  for (const path of input.linkPaths) {
+    const source = join5(input.repoRoot, path);
+    const real = await realpathOrNull(source);
+    if (real === null) {
+      notes.push(`agy.linkPaths \u306E ${path} \u304C\u30EA\u30DD\u30B8\u30C8\u30EA\u306B\u7121\u3044\u306E\u3067\u3001\u30EA\u30F3\u30AF\u3092\u7F6E\u3044\u3066\u3044\u307E\u305B\u3093`);
+      continue;
+    }
+    const target = join5(input.copyDir, path);
+    if (await exists(target)) {
+      notes.push(`agy.linkPaths \u306E ${path} \u306F\u30EC\u30D3\u30E5\u30FC\u5BFE\u8C61\u306E\u30B9\u30CA\u30C3\u30D7\u30B7\u30E7\u30C3\u30C8\u306B\u3042\u308B\u306E\u3067\u3001\u30EA\u30F3\u30AF\u3092\u7F6E\u3044\u3066\u3044\u307E\u305B\u3093`);
+      continue;
+    }
+    await mkdir(dirname2(target), { recursive: true });
+    await symlink(real, target);
+    allow(real);
+  }
+  return { rules: [...rules], notes };
+};
+var userAgySettingsPath = (home) => join5(home, ".gemini", "antigravity-cli", "settings.json");
+var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var buildAgySettings = (userSettings, rules) => {
+  const permissions = isRecord2(userSettings) && isRecord2(userSettings.permissions) ? userSettings.permissions : {};
+  const allow = Array.isArray(permissions.allow) ? permissions.allow : [];
+  return { permissions: { ...permissions, allow: [...allow, ...rules] } };
+};
+var readUserAgySettings = async (home) => {
+  const text = await readTextIfExists(userAgySettingsPath(home)).catch(() => null);
+  if (text === null)
+    return {};
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch {
+    return {};
+  }
+};
+var agyReviewer = {
+  id: "agy",
+  run: async (invocation) => {
+    const settingsPath = `${invocation.filePrefix}.agy-settings.json`;
+    const describe = (args) => `agy ${args.join(" ")} "$(cat ${invocation.promptDisplayPath})"`;
+    const argsFor = (withSettings) => buildAgyArgs({
+      model: invocation.model,
+      effort: invocation.effort,
+      schemaPath: invocation.schemaPath,
+      timeoutMinutes: invocation.timeoutMinutes,
+      settingsPath: withSettings ? settingsPath : null
+    });
+    const notStarted = (message, notes = []) => ({
+      commandLine: describe(argsFor(false)),
+      process: null,
+      notes,
+      outcome: { ok: false, message }
+    });
+    let copy;
+    try {
+      copy = await createReviewCopy(invocation.git, invocation.repoRoot, invocation.tree);
+    } catch (error) {
+      return notStarted(`\u30EC\u30D3\u30E5\u30FC\u7528\u306E\u30B3\u30D4\u30FC\u3092\u4F5C\u308C\u307E\u305B\u3093: ${errorMessage(error)}`);
+    }
+    try {
+      const home = homedir();
+      let access;
+      try {
+        access = await prepareSandboxAccess({
+          copyDir: copy.dir,
+          repoRoot: invocation.repoRoot,
+          readPaths: invocation.sandbox.readPaths,
+          linkPaths: invocation.sandbox.linkPaths,
+          home
+        });
+        if (access.rules.length > 0) {
+          await writeJson(settingsPath, buildAgySettings(await readUserAgySettings(home), access.rules));
+        }
+      } catch (error) {
+        return notStarted(`agy \u306E\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u898B\u305B\u308B\u5834\u6240\u3092\u7528\u610F\u3067\u304D\u307E\u305B\u3093: ${errorMessage(error)}`);
+      }
+      const args = argsFor(access.rules.length > 0);
+      const accessNotes = [
+        ...access.rules.length === 0 ? [] : [`\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u8AAD\u307F\u53D6\u308A\u5C02\u7528\u3067\u898B\u305B\u308B\u5834\u6240: ${access.rules.join(" ")}`],
+        ...access.notes
+      ];
+      let run;
+      try {
+        run = await runProcess("agy", [...args, invocation.prompt], {
+          cwd: copy.dir,
+          env: withoutGitLocalEnv(process.env),
+          timeoutMs: invocation.timeoutMinutes * 60000 + KILL_GRACE_MS,
+          onSpawn: invocation.onSpawn
+        });
+      } catch (error) {
+        return notStarted(`agy \u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093: ${errorMessage(error)}`, accessNotes);
+      }
+      const judged = judgeAgyRun(run, invocation.timeoutMinutes);
+      return {
+        commandLine: `(cd ${copy.dir}) ${describe(args)}`,
+        process: run,
+        notes: [...accessNotes, ...judged.notes],
+        outcome: judged.outcome
+      };
+    } finally {
+      await copy.remove();
+    }
+  }
+};
 
 // src/commands/doctor.ts
+var pathExists = (path) => stat(path).then(() => true, () => false);
 var MIN_BUN_VERSION = "1.3.0";
 var COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
 var STATUS_MARKS = {
@@ -1470,6 +1879,35 @@ var checkAgy = async (cwd) => {
   } : { label: "agy \u306E\u30ED\u30B0\u30A4\u30F3\u3068\u5229\u7528\u67A0", status: "ok", detail: "\u30ED\u30B0\u30A4\u30F3\u6E08\u307F" });
   return results;
 };
+var checkAgyAccess = async (root, config, home = homedir2()) => {
+  const label = "agy \u306E\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u898B\u305B\u308B\u5834\u6240";
+  const { readPaths, linkPaths } = config.agy;
+  if (readPaths.length === 0 && linkPaths.length === 0) {
+    return {
+      label,
+      status: "warn",
+      detail: "\u6307\u5B9A\u306A\u3057\u3002\u30DB\u30FC\u30E0\u306E\u4E0B\uFF08mise \u306A\u3069\uFF09\u306B\u3042\u308B node \u3084 bun\u3001node_modules \u306A\u3069\u306E\u4F9D\u5B58\u304C\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u304B\u3089\u898B\u3048\u305A\u3001agy \u306F\u30C6\u30B9\u30C8\u3092\u6D41\u305B\u306A\u3044\u3053\u3068\u304C\u591A\u3044",
+      hint: `${PROJECT_CONFIG_PATH} \u306E agy.readPaths \u306B\u30C4\u30FC\u30EB\u30C1\u30A7\u30FC\u30F3\u306E\u5834\u6240\u3001agy.linkPaths \u306B node_modules \u306A\u3069\u3092\u8DB3\u3059`
+    };
+  }
+  const missing = [];
+  for (const path of readPaths) {
+    if (!await pathExists(expandHome(path, home)))
+      missing.push(`readPaths: ${path}`);
+  }
+  for (const path of linkPaths) {
+    if (!await pathExists(join6(root, path)))
+      missing.push(`linkPaths: ${path}`);
+  }
+  const summary = `\u8AAD\u307F\u53D6\u308A ${readPaths.join(", ") || "\u306A\u3057"} / \u30EA\u30F3\u30AF ${linkPaths.join(", ") || "\u306A\u3057"}`;
+  return missing.length === 0 ? { label, status: "ok", detail: summary } : {
+    label,
+    status: "warn",
+    detail: [summary, "\u7121\u3044\u5834\u6240\uFF08\u30EC\u30D3\u30E5\u30FC\u3067\u306F\u98DB\u3070\u3059\uFF09:", ...missing].join(`
+`),
+    hint: "\u30C4\u30FC\u30EB\u306E\u7F6E\u304D\u5834\u6240\u3092\u78BA\u304B\u3081\u308B\u304B\u3001\u4F9D\u5B58\u3092\u5165\u308C\u308B\uFF08bun install \u306A\u3069\uFF09"
+  };
+};
 var REVIEWER_CHECKS = {
   codex: checkCodex,
   agy: checkAgy
@@ -1486,7 +1924,7 @@ var checkHead = async (root) => {
 var checkConfig = async (root) => {
   try {
     const config = await loadConfig(root);
-    const exists = await readTextIfExists(join4(root, PROJECT_CONFIG_PATH)) !== null;
+    const exists = await readTextIfExists(join6(root, PROJECT_CONFIG_PATH)) !== null;
     return {
       config,
       result: {
@@ -1511,7 +1949,7 @@ var checkConfig = async (root) => {
     };
   }
 };
-var userSettingsPath = () => join4(process.env.CLAUDE_CONFIG_DIR ?? join4(homedir(), ".claude"), "settings.json");
+var userSettingsPath = () => join6(process.env.CLAUDE_CONFIG_DIR ?? join6(homedir2(), ".claude"), "settings.json");
 var checkAllowRule = async (root) => {
   const label = "\u6A29\u9650\u306E allow";
   const sample = scriptCommand("start-run");
@@ -1523,8 +1961,8 @@ var checkAllowRule = async (root) => {
     };
   }
   const paths = [
-    join4(root, ".claude", "settings.local.json"),
-    join4(root, ".claude", "settings.json"),
+    join6(root, ".claude", "settings.local.json"),
+    join6(root, ".claude", "settings.json"),
     userSettingsPath()
   ];
   const files = await Promise.all(paths.map(async (path) => ({ path, text: await readTextIfExists(path) })));
@@ -1646,6 +2084,9 @@ var main = async (args) => {
     results.push(await checkHead(root));
     const { result, config } = configCheck;
     results.push(result, await checkAllowRule(root));
+    if (config?.reviewers.includes("agy")) {
+      results.push(await checkAgyAccess(root, config));
+    }
     if (config !== null) {
       const run = switches.has("--run-commands");
       results.push(await checkCommand("lint", config.lintCommand, root, run), await checkCommand("\u30C6\u30B9\u30C8", config.testCommand, root, run));

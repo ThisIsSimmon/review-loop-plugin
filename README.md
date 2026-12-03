@@ -78,7 +78,12 @@ script はプラグインのキャッシュ（`~/.claude/plugins/cache/review-lo
 {
 	"reviewers": ["codex", "agy"],
 	"codex": { "model": null, "reasoningEffort": "high" },
-	"agy": { "model": "gemini-4-neon-high", "effort": null },
+	"agy": {
+		"model": "gemini-4-neon-high",
+		"effort": null,
+		"readPaths": ["~/.local/share/mise", "~/.local/bin"],
+		"linkPaths": ["node_modules"]
+	},
 	"maxRounds": 5,
 	"autoCommit": false,
 	"timeoutMinutes": 30,
@@ -97,6 +102,8 @@ script はプラグインのキャッシュ（`~/.claude/plugins/cache/review-lo
 | `codex.reasoningEffort` | `null` | `none` / `minimal` / `low` / `medium` / `high` / `xhigh`。`null` は Codex の既定 |
 | `agy.model` | `null` | agy のモデル（`agy models` で出る ID。例 `gemini-4-neon-high`）。`null` は agy の設定の既定 |
 | `agy.effort` | `null` | `low` / `medium` / `high` / `xhigh` / `max`。`null` は agy の既定 |
+| `agy.readPaths` | `[]` | agy のサンドボックスの中のコマンドに読み取り専用で見せる場所（mise などで入れたツールチェーン）。絶対パスか `~/` で始まるパス（`~` は各自のホームになるので、チームで共有できる）。[テストを流させる](#agy-にテストを流させる)を参照 |
+| `agy.linkPaths` | `[]` | agy のレビュー用のコピーに、元のリポジトリの同じ場所へのリンクとして置く場所（`node_modules` など .gitignore で無視された依存）。リポジトリルートからの相対パス。リンク先は読み取り専用で見せる |
 | `maxRounds` | `5` | レビューを出す回数の上限。達したら止めて判断を仰ぐ |
 | `autoCommit` | `false` | `true` なら確認を挟まずにコミットする |
 | `timeoutMinutes` | `30` | 1 回のレビューの打ち切り時間（レビュアーごと） |
@@ -184,7 +191,24 @@ claude plugin update review-loop@review-loop --scope project
 - **規約**（2026-12-03 時点）: 改造していない `agy` をヘッドレス（`agy -p`）で別のハーネスから呼ぶことは、Antigravity の規約と FAQ が認めている（[FAQ](https://antigravity.google/docs/faq/)・[Additional Terms](https://antigravity.google/terms)）。このプラグインは `agy` を子プロセスとして起動するだけで、認証情報（OAuth トークンなど）には触れない。1 人分の利用枠をチームで共有するような使い方は規約で禁じられているので、各自のアカウントでログインする。
 - **送ったコードの扱い**: 規約の第 5 条で、送った内容（レビュー対象のコード）は Google の研究・改善に使われ、人が目を通すこともあるとされている。社外秘のリポジトリで使う前に、Antigravity の設定で使われないようにする（オプトアウト）か、使ってよいかを確かめる。
 - **利用枠**: レビューのたびに利用枠を消費する。`/review-loop:doctor` が `agy usage` で残りを確かめ、少なければ注意を出す。枠が切れたなどで agy が失敗し続けるときは、依頼者の判断でそのラウンドだけ `--skip-reviewer agy` で Codex だけで進められる。
-- **読み取り専用の代わり**: agy には Codex の `-s read-only` に当たるモードが無い（plan モードは計画の前置きだけを返して止まる）。そこで、一時ディレクトリに `git clone --shared --no-checkout` で独立したコピーを作り（オブジェクトは元のリポジトリを読むだけ。remote は消し、git フックは動かさない）、HEAD を元と同じコミットにしてレビュー対象のスナップショットを展開し、その中で `agy --sandbox` を動かす。agy がファイルを書き換えたり `git branch`・`git stash`・`git config` を実行したりしても、変わるのはコピーだけで、終わったらコピーごと消す（`git worktree` は `.git` を共有するので、これらが元のリポジトリに届いてしまう。2026-12-03 に実測）。レビューの前後で作業ツリーが変わっていないことも確かめる。`.gitignore` で無視されたファイル（`node_modules` など）はコピーに無いので、agy はテストを実行できないことが多い。`request-review` が途中で強制終了されると、一時ディレクトリ（`$TMPDIR/review-loop-copy-*`）が残ることがある（消してよい）。
+- **読み取り専用の代わり**: agy には Codex の `-s read-only` に当たるモードが無い（plan モードは計画の前置きだけを返して止まる）。そこで、一時ディレクトリに `git clone --shared --no-checkout` で独立したコピーを作り（オブジェクトは元のリポジトリを読むだけ。remote は消し、git フックは動かさない）、HEAD を元と同じコミットにしてレビュー対象のスナップショットを展開し、その中で `agy --sandbox` を動かす。agy がファイルを書き換えたり `git branch`・`git stash`・`git config` を実行したりしても、変わるのはコピーだけで、終わったらコピーごと消す（`git worktree` は `.git` を共有するので、これらが元のリポジトリに届いてしまう。2026-12-03 に実測）。レビューの前後で作業ツリーが変わっていないことも確かめる。`.gitignore` で無視されたファイル（`node_modules` など）はコピーに無い（`agy.linkPaths` でリンクを置ける。次の項目）。`request-review` が途中で強制終了されると、一時ディレクトリ（`$TMPDIR/review-loop-copy-*`）が残ることがある（消してよい）。
+- <a id="agy-にテストを流させる"></a>**テストを流させる**: agy のサンドボックス（macOS は `sandbox-exec`）は、許可していない場所を隠す。そのままだと、ホームの下（mise・asdf・nvm など）に入れた `node` や `bun` は `operation not permitted` で起動できず、コピーには依存（`node_modules`）も無く、ネットワークも使えないので入れられない。テストは Codex 頼みになる。agy にもテストを流させるには、`agy.readPaths` にツールチェーンの場所、`agy.linkPaths` に依存の場所を書く。
+  - 言語ごとの例（ツールの置き場所は各自の環境で `which` と `realpath` で確かめる）。
+
+    | プロジェクト | `readPaths` | `linkPaths` | 通るもの・通らないもの |
+    | --- | --- | --- | --- |
+    | Bun / Node（mise） | `["~/.local/share/mise", "~/.local/bin"]` | `["node_modules"]` | 通る（2026-12-03 に確認）。モノレポで下の階層にも `node_modules` があれば `"packages/app/node_modules"` のように 1 つずつ書く。`node_modules/.cache` などに書き込むテストは落ちる |
+    | Bun / Node（nvm・Homebrew） | `["~/.nvm"]` / `["/opt/homebrew"]` | `["node_modules"]` | 同上 |
+    | Rust（rustup） | `["~/.cargo", "~/.rustup"]` | なし | 依存クレートの無いものは通る（2026-12-03 に確認。`target/` はコピーの中に作られ、毎回ゼロからビルドする）。依存クレートがあると、cargo が `~/.cargo` の中のロックに書き込もうとして落ちるおそれがある（未確認）。大きいプロジェクトは `timeoutMinutes` に引っかかりやすい。`target/` はリンクしても読み取り専用なので使えない |
+    | Python（uv・venv） | `["~/.local/share/uv"]`（uv が入れた Python） | `[".venv"]` | 未確認。`.venv` の中の Python が指す実体（`realpath .venv/bin/python`）も `readPaths` に要る。`__pycache__` や `.pytest_cache` はコピーの中に作られる |
+    | PHP / Laravel（Homebrew） | `["/opt/homebrew"]` | `["vendor"]` | 未確認。`.env` はサンドボックスが既定で読めなくしているので、`APP_KEY` などを `phpunit.xml` に持たないテストは落ちる。MySQL・Redis などにつなぐテストはネットワークが使えないので落ちる（SQLite のインメモリなら通る見込み） |
+    | Go | `["~/.local/share/mise"]` など Go の場所、`["~/go/pkg/mod"]` | なし | 未確認。ビルドキャッシュ（`~/Library/Caches/go-build`）に書けないと落ちるおそれがある |
+
+  - どの言語でも、データベースや Docker など外のサービス、`.env` などの秘密の値、書き込みが要るキャッシュを使うテストは agy では通らない。そうしたテストの確認は Codex に任せる（Codex は利用者の環境で読み取り専用で動くので、依存も揃っている）。
+  - レビューのたびに、`readPaths` と `linkPaths` のリンク先を許可する `read_file(...)` のルールを書いた設定を、`agy --settings` でその回だけ渡す。利用者自身の agy の許可ルール（`~/.gemini/antigravity-cli/settings.json` の `permissions`。deny を含む）は引き継ぐ。ルールはリンクをたどった先の実体のパスで書くので、`~/.local/bin` の中のコマンドが別の場所へのリンクなら、その場所も `readPaths` に足す。
+  - どちらも読み取り専用なので、テストが `node_modules/.cache` などに書き込むと失敗する。無い場所は飛ばしてログに書く（チームの人によってツールの置き場所が違っても止まらない）。`/review-loop:doctor` が無い場所を挙げる。
+  - 許可した場所は agy（Gemini）から読めるので、中身が Google に送られることがある。ツールチェーンと依存だけにして、`~` や `~/.config` のように認証情報を含む場所は許可しない。
+  - 2026-12-03 に、このリポジトリの `bun test`（132 件）が agy の中で通ることを確かめた。
 - **失敗の判定**: agy は許可されていない操作を試みるとそこでレビューを終え、終了コード 0 のまま空の応答を返すことがある。構造化された最終応答（`--json-schema` の結果）が無いか、拒否された操作があれば（途中で打ち切られた不完全なレビューかもしれない）失敗として扱い、拒否された操作と実行したコマンドを `.tmp/review-loop/<run>/<ラウンド>.agy.log` に残す。
 - **モデル**: `agy.model` が `null` だと、agy の設定（`~/.gemini/antigravity-cli/settings.json` の `model`）の既定で動く。軽いモデルが既定になっていることがあるので、レビューに使うモデルは `agy.model` で決めておくとよい（`agy models` で一覧が出る）。
 - **会話履歴**: agy には Codex の `--ephemeral` に当たるものが無く、レビューのたびに agy の会話履歴が 1 件ずつ残る。

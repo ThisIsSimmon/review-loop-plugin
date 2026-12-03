@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DEFAULT_CONFIG } from '../lib/config';
 import {
+	checkAgyAccess,
 	checkBun,
 	findAllowRule,
 	findLowAgyQuotas,
@@ -114,5 +119,39 @@ describe('findLowAgyQuotas', () => {
 			'Gemini Models の Five Hour Limit Remaining: 7%（リセット 2026-12-03T05:57:18Z）',
 		]);
 		expect(findLowAgyQuotas('')).toEqual([]);
+	});
+});
+
+describe('checkAgyAccess', () => {
+	test('指定が無ければ warn、あれば無い場所だけを warn で挙げる', async () => {
+		const base = await mkdtemp(join(tmpdir(), 'doctor-agy-'));
+		try {
+			const home = join(base, 'home');
+			const root = join(base, 'repo');
+			await mkdir(join(home, 'tools'), { recursive: true });
+			await mkdir(join(root, 'node_modules'), { recursive: true });
+			const agy = (readPaths: string[], linkPaths: string[]) => ({
+				agy: { ...DEFAULT_CONFIG.agy, readPaths, linkPaths },
+			});
+			expect((await checkAgyAccess(root, agy([], []), home)).status).toBe('warn');
+			expect(
+				await checkAgyAccess(root, agy(['~/tools'], ['node_modules']), home),
+			).toEqual({
+				label: 'agy のサンドボックスに見せる場所',
+				status: 'ok',
+				detail: '読み取り ~/tools / リンク node_modules',
+			});
+			const missing = await checkAgyAccess(
+				root,
+				agy(['~/tools', '~/nope'], ['node_modules', 'vendor']),
+				home,
+			);
+			expect(missing.status).toBe('warn');
+			expect(missing.detail).toContain('readPaths: ~/nope');
+			expect(missing.detail).toContain('linkPaths: vendor');
+			expect(missing.detail).not.toContain('readPaths: ~/tools');
+		} finally {
+			await rm(base, { recursive: true, force: true });
+		}
 	});
 });

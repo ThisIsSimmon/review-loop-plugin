@@ -53,6 +53,28 @@ const RepoRelativePathSchema = v.pipe(
 
 const NonEmptyStringSchema = v.pipe(v.string(), v.minLength(1));
 
+/** agy のサンドボックスに読ませる場所。チームで設定ファイルを共有できるよう `~/` を各自のホームとして受け付ける */
+const AgyReadPathSchema = v.pipe(
+	v.string(),
+	v.check(
+		(path) => path === '~' || path.startsWith('~/') || path.startsWith('/'),
+		'絶対パスか ~/ で始まるパスにしてください',
+	),
+	v.check(
+		(path) => !/[*()]/.test(path),
+		'* と括弧は使えません（agy の許可ルールに 1 つの場所として渡します）',
+	),
+);
+
+/** コピーにリンクとして置くリポジトリ内の場所。.git は置けない */
+const AgyLinkPathSchema = v.pipe(
+	RepoRelativePathSchema,
+	v.check(
+		(path) => path.split(/[\\/]/)[0] !== '.git',
+		'.git の中は指定できません',
+	),
+);
+
 export const CodexConfigSchema = v.strictObject({
 	/** Codex のモデル。null なら `~/.codex/config.toml` の既定 */
 	model: v.nullable(NonEmptyStringSchema),
@@ -66,6 +88,17 @@ export const AgyConfigSchema = v.strictObject({
 	model: v.nullable(NonEmptyStringSchema),
 	/** 推論の強さ。null なら agy の既定 */
 	effort: v.nullable(v.picklist(AGY_EFFORTS)),
+	/**
+	 * サンドボックスの中のコマンドに読み取り専用で見せる場所（mise などで入れたツールチェーン）。
+	 * agy のサンドボックスは許可していない場所を隠すので、node や bun がホームの下にあると起動できない
+	 */
+	readPaths: v.array(AgyReadPathSchema),
+	/**
+	 * レビュー用のコピーに、元のリポジトリの同じ場所へのリンクとして置く場所（node_modules など .gitignore で無視された依存）。
+	 * リンク先は読み取り専用で見せる。コピーには Git で管理しているファイルしか無く、サンドボックスはネットワークも使えないので、
+	 * これが無いとテストを流せない
+	 */
+	linkPaths: v.array(AgyLinkPathSchema),
 });
 export type AgyConfig = v.InferOutput<typeof AgyConfigSchema>;
 
@@ -105,7 +138,7 @@ export type ReviewLoopConfig = v.InferOutput<typeof ReviewLoopConfigSchema>;
 export const DEFAULT_CONFIG: ReviewLoopConfig = {
 	reviewers: ['codex'],
 	codex: { model: null, reasoningEffort: null },
-	agy: { model: null, effort: null },
+	agy: { model: null, effort: null, readPaths: [], linkPaths: [] },
 	maxRounds: 5,
 	autoCommit: false,
 	timeoutMinutes: 30,
@@ -202,10 +235,18 @@ export const applyConfigOverrides = (
  * 状態ファイルに保存された設定を今の形にする。レビュアーが Codex だけだった頃の Run は
  * トップレベルに `model` / `reasoningEffort` を持ち、`reviewers` などが無い。
  */
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export const migrateStoredConfig = (raw: unknown): unknown => {
-	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
-	const record = raw as Record<string, unknown>;
-	if ('reviewers' in record || 'codex' in record) return raw;
+	if (!isRecord(raw)) return raw;
+	const record = raw;
+	if ('reviewers' in record || 'codex' in record) {
+		// readPaths・linkPaths が無かった頃（0.4.0）の Run
+		return isRecord(record.agy)
+			? { ...record, agy: { ...DEFAULT_CONFIG.agy, ...record.agy } }
+			: raw;
+	}
 	const { model = null, reasoningEffort = null, ...rest } = record;
 	return {
 		...rest,
@@ -273,6 +314,12 @@ export const describeReviewerConfig = (
 /** 依頼者・LLM に見せる設定の要約 */
 export const describeConfig = (config: ReviewLoopConfig): string[] => [
 	`- レビュアー: ${config.reviewers.map((id) => describeReviewerConfig(config, id)).join('、')}`,
+	...(config.reviewers.includes('agy') &&
+	(config.agy.readPaths.length > 0 || config.agy.linkPaths.length > 0)
+		? [
+				`- agy のサンドボックスに見せる場所: 読み取り ${config.agy.readPaths.join(', ') || 'なし'} / リンク ${config.agy.linkPaths.join(', ') || 'なし'}`,
+			]
+		: []),
 	`- 設定: 最大 ${config.maxRounds} ラウンド / autoCommit ${config.autoCommit} / 打ち切り ${config.timeoutMinutes} 分`,
 	`- lint: ${config.lintCommand ?? '未設定（規約ファイルに従う）'} / テスト: ${config.testCommand ?? '未設定（規約ファイルに従う）'}`,
 	`- 範囲外の記録先: ${config.outOfScopeFile}`,

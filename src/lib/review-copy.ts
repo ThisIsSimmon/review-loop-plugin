@@ -7,7 +7,8 @@
  * - ブランチ・タグ・stash・設定はコピー側の独自のものなので、レビュアーが `git branch` や `git stash`、`git config` を
  *   実行しても利用者のリポジトリには届かない（`git worktree` は .git を共有するので届いてしまう。2026-12-03 実測）。
  * - 元のリポジトリを指す remote は消し、うっかり push できないようにする。
- * - 利用者の git フックは動かさない。.gitignore で無視されたファイル（node_modules など）はスナップショットに無いので、コピーにも無い。
+ * - 利用者の git フックは動かさない。.gitignore で無視されたファイル（node_modules など）はスナップショットに無いので、コピーにも無い
+ *   （agy は設定の agy.linkPaths で、元のリポジトリへのリンクを置ける。reviewers/agy.ts）。
  */
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

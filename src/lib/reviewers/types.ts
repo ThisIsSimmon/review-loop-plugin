@@ -3,7 +3,7 @@
  * 並列に動かす。各レビュアーは CLI を起動し、最終応答を ReviewerOutputSchema の形で返すか、失敗の理由を返す
  * （投げない。1 人の失敗で他のレビュアーの結果を失わないため）。ログは request-review がまとめて書く。
  */
-import type { ReviewerId } from '../config';
+import type { AgyConfig, ReviewerId } from '../config';
 import type { ProcessResult } from '../process';
 import type { RunGit } from '../git';
 import type { ReviewerOutput } from '../review-result';
@@ -23,6 +23,8 @@ export type ReviewerInvocation = {
 	model: string | null;
 	effort: string | null;
 	timeoutMinutes: number;
+	/** レビュー用のコピーで動くレビュアー（agy）のサンドボックスに見せる場所。設定の agy.readPaths・agy.linkPaths */
+	sandbox: Pick<AgyConfig, 'readPaths' | 'linkPaths'>;
 	/** 起動直後に pid を受け取る（状態ファイルに記録する） */
 	onSpawn: (pid: number) => Promise<void>;
 };

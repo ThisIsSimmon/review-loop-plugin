@@ -103,7 +103,7 @@ script はプラグインのキャッシュ（`~/.claude/plugins/cache/review-lo
 | `agy.model` | `null` | agy のモデル（`agy models` で出る ID。例 `gemini-4-neon-high`）。`null` は agy の設定の既定 |
 | `agy.effort` | `null` | `low` / `medium` / `high` / `xhigh` / `max`。`null` は agy の既定 |
 | `agy.readPaths` | `[]` | agy のサンドボックスの中のコマンドに読み取り専用で見せる場所（mise などで入れたツールチェーン）。絶対パスか `~/` で始まるパス（`~` は各自のホームになるので、チームで共有できる）。[テストを流させる](#agy-にテストを流させる)を参照 |
-| `agy.linkPaths` | `[]` | agy のレビュー用のコピーに、元のリポジトリの同じ場所へのリンクとして置く場所（`node_modules` など .gitignore で無視された依存）。リポジトリルートからの相対パス。リンク先は読み取り専用で見せる |
+| `agy.linkPaths` | `[]` | agy のレビュー用のコピーに、元のリポジトリの同じ場所へのリンクとして置く場所（`node_modules` など .gitignore で無視された依存）。リポジトリルートからの相対パス。ディレクトリはコピーの中に作って中身を 1 つずつリンクし（リンク先は読み取り専用）、`.cache` はリンクせずコピーの中で書けるようにする |
 | `maxRounds` | `5` | レビューを出す回数の上限。達したら止めて判断を仰ぐ |
 | `autoCommit` | `false` | `true` なら確認を挟まずにコミットする |
 | `timeoutMinutes` | `30` | 1 回のレビューの打ち切り時間（レビュアーごと） |
@@ -197,7 +197,7 @@ claude plugin update review-loop@review-loop --scope project
 
     | プロジェクト | `readPaths` | `linkPaths` | 通るもの・通らないもの |
     | --- | --- | --- | --- |
-    | Bun / Node（mise） | `["~/.local/share/mise", "~/.local/bin"]` | `["node_modules"]` | 通る（2026-12-03 に確認）。モノレポで下の階層にも `node_modules` があれば `"packages/app/node_modules"` のように 1 つずつ書く。`node_modules/.cache` などに書き込むテストは落ちる |
+    | Bun / Node（mise） | `["~/.local/share/mise", "~/.local/bin"]` | `["node_modules"]` | 通る（2026-12-03 に、`bun test` と `tsc --incremental` を確認）。モノレポで下の階層にも `node_modules` があれば `"packages/app/node_modules"` のように 1 つずつ書く |
     | Bun / Node（nvm・Homebrew） | `["~/.nvm"]` / `["/opt/homebrew"]` | `["node_modules"]` | 同上 |
     | Rust（rustup） | `["~/.cargo", "~/.rustup"]` | なし | 依存クレートの無いものは通る（2026-12-03 に確認。`target/` はコピーの中に作られ、毎回ゼロからビルドする）。依存クレートがあると、cargo が `~/.cargo` の中のロックに書き込もうとして落ちるおそれがある（未確認）。大きいプロジェクトは `timeoutMinutes` に引っかかりやすい。`target/` はリンクしても読み取り専用なので使えない |
     | Python（uv・venv） | `["~/.local/share/uv"]`（uv が入れた Python） | `[".venv"]` | 未確認。`.venv` の中の Python が指す実体（`realpath .venv/bin/python`）も `readPaths` に要る。`__pycache__` や `.pytest_cache` はコピーの中に作られる |
@@ -206,9 +206,11 @@ claude plugin update review-loop@review-loop --scope project
 
   - どの言語でも、データベースや Docker など外のサービス、`.env` などの秘密の値、書き込みが要るキャッシュを使うテストは agy では通らない。そうしたテストの確認は Codex に任せる（Codex は利用者の環境で読み取り専用で動くので、依存も揃っている）。
   - レビューのたびに、`readPaths` と `linkPaths` のリンク先を許可する `read_file(...)` のルールを書いた設定を、`agy --settings` でその回だけ渡す。利用者自身の agy の許可ルール（`~/.gemini/antigravity-cli/settings.json` の `permissions`。deny を含む）は引き継ぐ。ルールはリンクをたどった先の実体のパスで書くので、`~/.local/bin` の中のコマンドが別の場所へのリンクなら、その場所も `readPaths` に足す。
-  - どちらも読み取り専用なので、テストが `node_modules/.cache` などに書き込むと失敗する。無い場所は飛ばしてログに書く（チームの人によってツールの置き場所が違っても止まらない）。`/review-loop:doctor` が無い場所を挙げる。
+  - `linkPaths` のディレクトリ（`node_modules` など）は、コピーの中に本物のディレクトリを作って中身を 1 つずつリンクする。中身は読み取り専用だが、直下の `.cache` はリンクしないので、tsc の型検査のキャッシュ（`node_modules/.cache/tsc`）などはコピーの中に書ける（元の `node_modules` には書かない）。パッケージの中に書き込むテストは落ちる。無い場所は飛ばしてログに書く（チームの人によってツールの置き場所が違っても止まらない）。`/review-loop:doctor` が無い場所を挙げる。
   - 許可した場所は agy（Gemini）から読めるので、中身が Google に送られることがある。ツールチェーンと依存だけにして、`~` や `~/.config` のように認証情報を含む場所は許可しない。
-  - 2026-12-03 に、このリポジトリの `bun test`（132 件）が agy の中で通ることを確かめた。
+  - 設定に関わらず、コピーが読む元のリポジトリの `.git/objects`（worktree なら共有の `.git/objects`）は読み取りを許可する。これが無いと、依頼文の `git diff HEAD <ツリー>` や `git status` が `fatal: bad object HEAD` で落ちる。そのため agy はコミット履歴の中身も読める（過去のコミットに秘密の値が入っていれば、それも読める）。
+  - `bunx` は一時ディレクトリに書けず失敗することがある（`unable to write files to tempdir: EPERM`）。`./node_modules/.bin/tsc` のように直接呼べば通る。
+  - 2026-12-03 に、このリポジトリの `bun test`・`tsc --incremental`・`git diff`・`git status` が agy の中で通ることを確かめた。
 - **失敗の判定**: agy は許可されていない操作を試みるとそこでレビューを終え、終了コード 0 のまま空の応答を返すことがある。構造化された最終応答（`--json-schema` の結果）が無いか、拒否された操作があれば（途中で打ち切られた不完全なレビューかもしれない）失敗として扱い、拒否された操作と実行したコマンドを `.tmp/review-loop/<run>/<ラウンド>.agy.log` に残す。
 - **モデル**: `agy.model` が `null` だと、agy の設定（`~/.gemini/antigravity-cli/settings.json` の `model`）の既定で動く。軽いモデルが既定になっていることがあるので、レビューに使うモデルは `agy.model` で決めておくとよい（`agy models` で一覧が出る）。
 - **会話履歴**: agy には Codex の `--ephemeral` に当たるものが無く、レビューのたびに agy の会話履歴が 1 件ずつ残る。

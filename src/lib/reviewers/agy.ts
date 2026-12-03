@@ -9,7 +9,8 @@
  *
  * サンドボックスは許可していない場所を隠すので、そのままではホームの下（mise など）にある node や bun を起動できず、
  * コピーに無い依存（node_modules）も使えない。設定の agy.readPaths を読み取り専用で見せ、agy.linkPaths は
- * 元のリポジトリの同じ場所へのリンクをコピーに置いて読み取り専用で見せる（`--settings` で `read_file(...)` の許可ルールを渡す。
+ * 元のリポジトリの同じ場所へのリンクをコピーに置いて読み取り専用で見せる（ディレクトリは中身を 1 つずつリンクし、`.cache` は
+ * コピーの中に作らせる）。コピーが alternates で読む元の .git/objects も読み取り専用で見せる（`--settings` で `read_file(...)` の許可ルールを渡す。
  * 利用者自身の agy の許可ルールは引き継ぐ）。2026-12-03 実測で、これでこのリポジトリの `bun test` が agy の中で通った。
  *
  * 失敗の判定は終了コードだけに頼らない。操作が拒否されて途中で終わっても、終了コード 0・status SUCCESS で
@@ -17,9 +18,9 @@
  * （`structured_output`）が無いか、拒否された操作があれば（途中で打ち切られた不完全なレビューかもしれない）失敗にする。agy には `--ephemeral` に当たるものが無く、
  * レビューのたびに agy の会話履歴が 1 件ずつ残る。
  */
-import { lstat, mkdir, realpath, symlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, stat, symlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import * as v from 'valibot';
 import { readTextIfExists, writeJson } from '../fs';
 import { withoutGitLocalEnv } from '../git';
@@ -177,6 +178,53 @@ const exists = (path: string): Promise<boolean> =>
 		() => false,
 	);
 
+/** リンクで置かず、コピーの中に空で作る（書き込める）キャッシュの置き場所。tsc などが node_modules/.cache に書く */
+const WRITABLE_ENTRIES = new Set(['.cache']);
+
+/**
+ * source を target に置く。ディレクトリなら target を本物のディレクトリにして中身を 1 つずつリンクし、
+ * WRITABLE_ENTRIES はリンクしない（コピーの中に作られ、書き込める）。ファイルならそのままリンクする。
+ * ディレクトリごとリンクすると、`node_modules/.cache` への書き込み（tsc の型検査のキャッシュなど）が EPERM で落ちる（2026-12-03 実測）
+ */
+const linkInto = async (source: string, target: string): Promise<void> => {
+	await mkdir(dirname(target), { recursive: true });
+	if (!(await stat(source)).isDirectory()) {
+		await symlink(source, target);
+		return;
+	}
+	await mkdir(target);
+	for (const name of await readdir(source)) {
+		if (WRITABLE_ENTRIES.has(name)) continue;
+		await symlink(join(source, name), join(target, name));
+	}
+};
+
+/**
+ * コピーが alternates で読む、元のリポジトリのオブジェクトの置き場所（実体のパス。入れ子の alternates もたどる）。
+ * サンドボックスがこれを隠すと、コピーの中の `git diff` や `git status` が `fatal: bad object HEAD` で落ちる（2026-12-03 実測）
+ */
+export const findAlternateObjectDirs = async (
+	objectsDir: string,
+	seen: Set<string> = new Set(),
+): Promise<string[]> => {
+	const text = await readTextIfExists(join(objectsDir, 'info', 'alternates')).catch(
+		() => null,
+	);
+	if (text === null) return [];
+	const found: string[] = [];
+	for (const line of text.split('\n')) {
+		const entry = line.trim();
+		if (entry === '' || entry.startsWith('#')) continue;
+		const real = await realpathOrNull(
+			isAbsolute(entry) ? entry : resolve(objectsDir, entry),
+		);
+		if (real === null || seen.has(real)) continue;
+		seen.add(real);
+		found.push(real, ...(await findAlternateObjectDirs(real, seen)));
+	}
+	return found;
+};
+
 export type SandboxAccess = {
 	/** `read_file(...)` の許可ルール */
 	rules: string[];
@@ -186,6 +234,7 @@ export type SandboxAccess = {
 
 /**
  * readPaths と linkPaths から、サンドボックスに見せる場所の許可ルールを作り、linkPaths のリンクをコピーに置く。
+ * コピーが読む元のリポジトリのオブジェクト（.git/objects）は、設定に関わらず読み取りを許可する（依頼文の `git diff HEAD <ツリー>` を通すため）。
  * サンドボックスはリンクをたどった先の実体で判定するので、実体のパスを許可する（agy 自身のファイル操作用に、元の書き方のパスも足す）。
  * 無い場所は飛ばして補足に書く（チームの人によってツールの置き場所が違っても、レビューは止めない）。
  */
@@ -224,9 +273,11 @@ export const prepareSandboxAccess = async (input: {
 			);
 			continue;
 		}
-		await mkdir(dirname(target), { recursive: true });
-		await symlink(real, target);
+		await linkInto(real, target);
 		allow(real);
+	}
+	for (const dir of await findAlternateObjectDirs(join(input.copyDir, '.git', 'objects'))) {
+		allow(dir);
 	}
 	return { rules: [...rules], notes };
 };

@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readlink, realpath, rm, symlink } from 'node:fs/promises';
+import {
+	lstat,
+	mkdir,
+	mkdtemp,
+	readdir,
+	readlink,
+	realpath,
+	rm,
+	symlink,
+	writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProcessResult } from '../process';
@@ -104,22 +114,30 @@ describe('prepareSandboxAccess', () => {
 		await rm(base, { recursive: true, force: true });
 	});
 
-	test('readPaths は元の書き方と実体の両方を許可し、linkPaths はコピーにリンクを置いて実体を許可する。無い場所と、スナップショットにある場所は飛ばす', async () => {
+	test('readPaths は元の書き方と実体の両方を許可し、linkPaths はコピーに置いて実体を許可する。無い場所と、スナップショットにある場所は飛ばす', async () => {
 		const home = join(base, 'home');
 		const repo = join(base, 'repo');
 		const copy = join(base, 'copy');
 		await mkdir(join(home, 'tools'), { recursive: true });
 		await symlink(join(home, 'tools'), join(home, 'tools-link'));
 		await mkdir(join(repo, 'node_modules', 'pkg'), { recursive: true });
+		await mkdir(join(repo, 'node_modules', '.cache', 'tsc'), { recursive: true });
 		await mkdir(join(repo, 'packages', 'a', 'node_modules'), { recursive: true });
 		await mkdir(join(repo, 'vendor'), { recursive: true });
+		await writeFile(join(repo, '.env.test'), 'X=1\n');
 		await mkdir(join(copy, 'vendor'), { recursive: true });
 
 		const access = await prepareSandboxAccess({
 			copyDir: copy,
 			repoRoot: repo,
 			readPaths: ['~/tools-link', '~/missing'],
-			linkPaths: ['node_modules', 'packages/a/node_modules', 'vendor', 'nothing'],
+			linkPaths: [
+				'node_modules',
+				'packages/a/node_modules',
+				'.env.test',
+				'vendor',
+				'nothing',
+			],
 			home,
 		});
 
@@ -128,16 +146,45 @@ describe('prepareSandboxAccess', () => {
 			`read_file(${home}/tools)`,
 			`read_file(${repo}/node_modules)`,
 			`read_file(${repo}/packages/a/node_modules)`,
+			`read_file(${repo}/.env.test)`,
 		]);
 		expect(access.notes).toEqual([
 			'agy.readPaths の ~/missing が無いので、許可していません',
 			'agy.linkPaths の vendor はレビュー対象のスナップショットにあるので、リンクを置いていません',
 			'agy.linkPaths の nothing がリポジトリに無いので、リンクを置いていません',
 		]);
-		expect(await readlink(join(copy, 'node_modules'))).toBe(join(repo, 'node_modules'));
-		expect(await readlink(join(copy, 'packages', 'a', 'node_modules'))).toBe(
-			join(repo, 'packages', 'a', 'node_modules'),
+		// ディレクトリは本物のディレクトリにして中身をリンクし、.cache はリンクしない（コピーの中で書ける）
+		expect((await lstat(join(copy, 'node_modules'))).isDirectory()).toBe(true);
+		expect(await readlink(join(copy, 'node_modules', 'pkg'))).toBe(
+			join(repo, 'node_modules', 'pkg'),
 		);
+		expect(await readdir(join(copy, 'node_modules'))).toEqual(['pkg']);
+		await mkdir(join(copy, 'node_modules', '.cache', 'tsc'), { recursive: true });
+		await expect(readdir(join(repo, 'node_modules', '.cache', 'tsc'))).resolves.toEqual([]);
+		expect(await readdir(join(copy, 'packages', 'a', 'node_modules'))).toEqual([]);
+		expect(await readlink(join(copy, '.env.test'))).toBe(join(repo, '.env.test'));
+	});
+
+	test('コピーが alternates で読むオブジェクトの置き場所（入れ子も）は、設定に関わらず許可する', async () => {
+		const copy = join(base, 'copy');
+		const upstream = join(base, 'upstream', 'objects');
+		const origin = join(base, 'origin', '.git', 'objects');
+		await mkdir(join(upstream, 'info'), { recursive: true });
+		await mkdir(join(origin, 'info'), { recursive: true });
+		await mkdir(join(copy, '.git', 'objects', 'info'), { recursive: true });
+		await writeFile(join(copy, '.git', 'objects', 'info', 'alternates'), `${origin}\n`);
+		// 相対パスは objects ディレクトリからの相対
+		await writeFile(join(origin, 'info', 'alternates'), '# comment\n../../../upstream/objects\n');
+
+		const access = await prepareSandboxAccess({
+			copyDir: copy,
+			repoRoot: join(base, 'origin'),
+			readPaths: [],
+			linkPaths: [],
+			home: base,
+		});
+		expect(access.rules).toEqual([`read_file(${origin})`, `read_file(${upstream})`]);
+		expect(access.notes).toEqual([]);
 	});
 });
 

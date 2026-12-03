@@ -1708,9 +1708,9 @@ var OUT_OF_SCOPE_TEMPLATE = `# \u7BC4\u56F2\u5916\u306E\u554F\u984C\u306E\u8A18\
 `;
 
 // src/lib/reviewers/agy.ts
-import { lstat, mkdir, realpath, symlink } from "fs/promises";
+import { lstat, mkdir, readdir as readdir2, realpath, stat, symlink } from "fs/promises";
 import { homedir } from "os";
-import { dirname as dirname2, join as join5 } from "path";
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join5, resolve } from "path";
 
 // src/lib/review-copy.ts
 import { mkdtemp as mkdtemp2, rm as rm2 } from "fs/promises";
@@ -1849,6 +1849,38 @@ var judgeAgyRun = (run, timeoutMinutes) => {
 var expandHome = (path, home) => path === "~" ? home : path.startsWith("~/") ? join5(home, path.slice(2)) : path;
 var realpathOrNull = (path) => realpath(path).catch(() => null);
 var exists = (path) => lstat(path).then(() => true, () => false);
+var WRITABLE_ENTRIES = new Set([".cache"]);
+var linkInto = async (source, target) => {
+  await mkdir(dirname2(target), { recursive: true });
+  if (!(await stat(source)).isDirectory()) {
+    await symlink(source, target);
+    return;
+  }
+  await mkdir(target);
+  for (const name of await readdir2(source)) {
+    if (WRITABLE_ENTRIES.has(name))
+      continue;
+    await symlink(join5(source, name), join5(target, name));
+  }
+};
+var findAlternateObjectDirs = async (objectsDir, seen = new Set) => {
+  const text = await readTextIfExists(join5(objectsDir, "info", "alternates")).catch(() => null);
+  if (text === null)
+    return [];
+  const found = [];
+  for (const line of text.split(`
+`)) {
+    const entry = line.trim();
+    if (entry === "" || entry.startsWith("#"))
+      continue;
+    const real = await realpathOrNull(isAbsolute2(entry) ? entry : resolve(objectsDir, entry));
+    if (real === null || seen.has(real))
+      continue;
+    seen.add(real);
+    found.push(real, ...await findAlternateObjectDirs(real, seen));
+  }
+  return found;
+};
 var prepareSandboxAccess = async (input) => {
   const rules = new Set;
   const notes = [];
@@ -1877,9 +1909,11 @@ var prepareSandboxAccess = async (input) => {
       notes.push(`agy.linkPaths \u306E ${path} \u306F\u30EC\u30D3\u30E5\u30FC\u5BFE\u8C61\u306E\u30B9\u30CA\u30C3\u30D7\u30B7\u30E7\u30C3\u30C8\u306B\u3042\u308B\u306E\u3067\u3001\u30EA\u30F3\u30AF\u3092\u7F6E\u3044\u3066\u3044\u307E\u305B\u3093`);
       continue;
     }
-    await mkdir(dirname2(target), { recursive: true });
-    await symlink(real, target);
+    await linkInto(real, target);
     allow(real);
+  }
+  for (const dir of await findAlternateObjectDirs(join5(input.copyDir, ".git", "objects"))) {
+    allow(dir);
   }
   return { rules: [...rules], notes };
 };

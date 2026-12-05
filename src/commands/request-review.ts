@@ -1,13 +1,15 @@
 /**
  * 作業ツリーをスナップショットし、設定のレビュアー（Codex・agy）に読み取り専用でレビューさせ、所見を ID 付きで保存・表示する。
  *
- *   bun dist/request-review.mjs [--run <run-id>] [--request <依頼書のパス>] [--model <model>] [--effort <effort>] [--agy-model <model>] [--agy-effort <effort>] [--skip-reviewer <reviewer>] [--timeout-minutes <n>] [--max-rounds <n>]
+ *   bun dist/request-review.mjs [--run <run-id>] [--request <依頼書のパス>] [--model <model>] [--effort <effort>] [--agy-model <model>] [--agy-effort <effort>] [--agy-allow-rule <ルール>] [--skip-reviewer <reviewer>] [--timeout-minutes <n>] [--max-rounds <n>]
  *
  * 1 回目は依頼書（既定 `.tmp/review-loop/<run>/1.request.md`）が必要。2 回目以降は前回のスナップショットからの
  * 差分と前回の対応表をレビュアーに渡す。レビュアーが複数なら同じ依頼文で並列に動かし、所見を 1 つの一覧にまとめる。
  * 1 人でも失敗したら工程を review_failed にして止める（曖昧な失敗で勝手に再実行しない）。同じコマンドで再実行すると、
  * 同じツリー・同じモデルと effort で成功していたレビュアーの結果は使い回し、失敗したレビュアーだけを動かす。
  * 依頼者が判断したときだけ、`--skip-reviewer <reviewer>` でそのラウンドを残りのレビュアーだけで進められる。
+ * agy が MCP の拒否で止まったときは、依頼者が許可したときだけ、`--agy-allow-rule <ルール>` でその Run の agy.allowRules に足して再実行する
+ * （設定は Run の開始時に保存するので、設定ファイルへ足しても進行中の Run には効かない）。
  * ラウンド上限に達した Run（max_rounds）は、依頼者が続行を選んだときだけ `--max-rounds <n>` で上限を増やして再開する。
  * 完了準備・確認待ちの Run も、レビュー後に作業ツリーが変わって finish-run が通らないときはここへ戻って差分を再レビューする。
  * reviewing のまま残った Run は、保存した打ち切り時間を過ぎ、記録したレビュアーの pid がどれも生きていないときだけ
@@ -51,6 +53,7 @@ import {
 } from '../lib/reviewer-prompt';
 import {
 	PHASE_LABELS,
+	parseAgyAllowRules,
 	parseAgyEffort,
 	parseReasoningEffort,
 	parseReviewerList,
@@ -74,7 +77,7 @@ import {
 } from '../lib/util';
 
 const usage = (): string =>
-	`Usage: ${scriptCommand('request-review')} [--run <run-id>] [--request <依頼書のパス>] [--model <model>] [--effort <none|minimal|low|medium|high|xhigh>] [--agy-model <model>] [--agy-effort <low|medium|high|xhigh|max>] [--skip-reviewer <${REVIEWER_IDS.join('|')}>[,...]] [--timeout-minutes <n>] [--max-rounds <n>]`;
+	`Usage: ${scriptCommand('request-review')} [--run <run-id>] [--request <依頼書のパス>] [--model <model>] [--effort <none|minimal|low|medium|high|xhigh>] [--agy-model <model>] [--agy-effort <low|medium|high|xhigh|max>] [--agy-allow-rule <mcp(サーバー/ツール)>[,...]] [--skip-reviewer <${REVIEWER_IDS.join('|')}>[,...]] [--timeout-minutes <n>] [--max-rounds <n>]`;
 
 /**
  * レビューを依頼できる工程。review_failed は同じラウンドのやり直し。ready_to_finish / awaiting_confirmation は、
@@ -260,6 +263,30 @@ export const resolveRoundReviewers = (
 	return reviewers;
 };
 
+/**
+ * `--agy-allow-rule` のルールを、その Run の agy.allowRules に足す（重複は足さない）。state に保存するので、残りのラウンドにも効く。
+ * agy がレビュアーでない Run では、付け間違いとして拒否する
+ */
+export const addAgyAllowRules = (
+	state: RunState,
+	rules: readonly string[] | undefined,
+): RunState => {
+	if (rules === undefined) return state;
+	if (!state.config.reviewers.includes('agy')) {
+		throw new Error(
+			`--agy-allow-rule は agy がレビュアーの Run でだけ使えます（この Run のレビュアー: ${state.config.reviewers.join(', ')}）`,
+		);
+	}
+	const { agy } = state.config;
+	return {
+		...state,
+		config: {
+			...state.config,
+			agy: { ...agy, allowRules: [...new Set([...agy.allowRules, ...rules])] },
+		},
+	};
+};
+
 /** 前に成功した結果を使い回してよいか（同じツリー・同じ範囲・同じモデルと effort） */
 export const isReusableRun = (
 	run: ReviewerRun,
@@ -328,6 +355,7 @@ export const main = async (args: readonly string[]): Promise<void> => {
 			'--effort',
 			'--agy-model',
 			'--agy-effort',
+			'--agy-allow-rule',
 			'--skip-reviewer',
 			'--timeout-minutes',
 			'--max-rounds',
@@ -345,7 +373,10 @@ export const main = async (args: readonly string[]): Promise<void> => {
 		),
 	});
 	if (!checked.ok) throw new Error(checked.message);
-	let state = checked.state;
+	let state = addAgyAllowRules(
+		checked.state,
+		parseAgyAllowRules(values.get('--agy-allow-rule')),
+	);
 	const { round, staleReviewing } = checked;
 	const reviewerIds = resolveRoundReviewers(
 		state.config.reviewers,
@@ -469,7 +500,7 @@ export const main = async (args: readonly string[]): Promise<void> => {
 			workDir,
 		);
 		throw new Error(
-			`${message}\n原因を確かめてから、同じコマンドで再実行するか、依頼者に報告してください（成功したレビュアーの結果は、作業ツリーを変えなければ再実行で使い回します）`,
+			`${message}\n原因を確かめてから対処してください。上の理由に対処が書かれていなければ、同じコマンドで再実行するか、依頼者に報告します（成功したレビュアーの結果は、作業ツリーを変えなければ再実行で使い回します）`,
 		);
 	};
 
@@ -480,6 +511,9 @@ export const main = async (args: readonly string[]): Promise<void> => {
 		console.log(
 			`- ${describeReviewerConfig(reviewerConfig, id)}${reused.has(id) ? ': 前回の成功した結果を使い回す' : ''}`,
 		);
+	}
+	if (pending.includes('agy') && state.config.agy.allowRules.length > 0) {
+		console.log(`- agy に渡す許可ルール: ${state.config.agy.allowRules.join(', ')}`);
 	}
 	const skipped = state.config.reviewers.filter((id) => !reviewerIds.includes(id));
 	if (skipped.length > 0) {
@@ -503,9 +537,10 @@ export const main = async (args: readonly string[]): Promise<void> => {
 					model,
 					effort,
 					timeoutMinutes,
-					sandbox: {
+					agy: {
 						readPaths: state.config.agy.readPaths,
 						linkPaths: state.config.agy.linkPaths,
+						allowRules: state.config.agy.allowRules,
 					},
 					onSpawn: (pid) =>
 						updateState((current) => ({

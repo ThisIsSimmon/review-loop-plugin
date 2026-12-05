@@ -17,6 +17,7 @@ import {
 	STATE_FILE_NAME,
 	writePausedRunState,
 	writeRunState,
+	parseAgyAllowRules,
 	parseReviewerList,
 	RunStateSchema,
 } from './state';
@@ -166,6 +167,35 @@ describe('古い形の状態ファイル', () => {
 		expect(v.parse(RunStateSchema, { ...legacy, reviewPid: null }).reviewPids).toEqual({});
 		// 今の形はそのまま
 		expect(v.parse(RunStateSchema, makeRunState())).toEqual(makeRunState());
+	});
+
+	test('agy.allowRules が無かった頃（0.5.1 まで）の Run を、許可ルールなしとして読む', () => {
+		const current = makeRunState();
+		const { allowRules: _, ...agy } = {
+			...current.config.agy,
+			readPaths: ['~/.local/bin'],
+			linkPaths: ['node_modules'],
+		};
+		const state = v.parse(RunStateSchema, {
+			...current,
+			config: { ...current.config, reviewers: ['codex', 'agy'], agy },
+		});
+		expect(state.config.agy).toEqual({ ...agy, allowRules: [] });
+	});
+});
+
+describe('parseAgyAllowRules', () => {
+	test('カンマ区切りの MCP の許可ルールを読み、設定と同じ検証で拒否する', () => {
+		expect(parseAgyAllowRules(undefined)).toBeUndefined();
+		expect(parseAgyAllowRules('mcp(supabase/execute_sql), mcp(fmp/*)')).toEqual([
+			'mcp(supabase/execute_sql)',
+			'mcp(fmp/*)',
+		]);
+		expect(() => parseAgyAllowRules('mcp(supabase/x),command(*)')).toThrow(
+			'--agy-allow-rule の command(*) が不正です: mcp(サーバー/ツール) か mcp(サーバー/*) の形にしてください',
+		);
+		expect(() => parseAgyAllowRules('mcp(*)')).toThrow('--agy-allow-rule の mcp(*) が不正です');
+		expect(() => parseAgyAllowRules(' , ')).toThrow('--agy-allow-rule が空です');
 	});
 });
 

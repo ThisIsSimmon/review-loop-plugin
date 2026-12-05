@@ -1,6 +1,6 @@
 ---
 name: doctor
-description: review-loop を回す前提（Bun・設定で有効なレビュアー（Codex CLI・agy）とログイン・agy のサンドボックスに見せる場所・git・.claude/review-loop.json・権限の allow・lint とテストのコマンド・残った Run）を診断し、直し方と試運転の手順を示す。「review-loop の導入を確認して」「doctor」などの依頼と /review-loop:doctor で使う。
+description: review-loop を回す前提（Bun・設定で有効なレビュアー（Codex CLI・agy）とログイン・agy のサンドボックスに見せる場所と MCP の許可ルール・git・.claude/review-loop.json・権限の allow・lint とテストのコマンド・残った Run）を診断し、直し方と試運転の手順を示す。「review-loop の導入を確認して」「doctor」などの依頼と /review-loop:doctor で使う。
 argument-hint: "[--run-commands]"
 allowed-tools: Bash(bun ${CLAUDE_PLUGIN_ROOT}/dist/doctor.mjs*)
 ---
@@ -26,6 +26,7 @@ review-loop をこのリポジトリで回せるかを確かめる。確かめ�
    - `[NG]` は直さないと Run が始められないか、途中で止まるもの。`[注意]` は回るが手間が増えるもの（例: allow が無いとループの途中で権限の確認が出る）。
    - 設定ファイル（`.claude/review-loop.json`・`.claude/settings*.json`）の書き換えは、依頼者が頼んだときだけ行う。
    - 「agy のサンドボックスに見せる場所」が `[注意]` なら、agy はテストを流せないことが多い。ツールチェーンの場所（`which node`・`which bun` などの実体。`realpath` で確かめる）を `agy.readPaths`、依存の場所（`node_modules` など）を `agy.linkPaths` に足す方法を README の「テストを流させる」に沿って伝える。許可した場所は agy（Gemini）から読めるので、認証情報を含む場所（`~` 全体や `~/.config`）は勧めない。
+   - 「agy に渡す許可ルール」が `[注意]` なら、`agy.allowRules` のルールが、利用者自身の agy の設定（`~/.gemini/antigravity-cli/settings.json` の `permissions` の `deny`・`ask`）に負けている。agy は Deny > Ask > Allow の順で決める。`ask` に重なるツールは、呼ぶと確認を出せずに拒否されてレビューが打ち切られる。`deny` に重なるツールは使えないが、レビューは続く。どのルールがどれに負けているかを伝え、利用者の設定を見直すかどうかは依頼者に決めてもらう（利用者の agy の設定は書き換えない）。
    - `--run-commands` を付けずに実行し、lint やテストのコマンドが設定されていれば、実行して確かめるかを尋ねてよい。
 
 3. `[NG]` が 0 件なら、doctor では確かめられないこと（Stop フックが効くか・ループの途中で権限の確認が出ないか・手順どおりに一周するか）を確かめる試運転を案内する。使い捨てのリポジトリで、レビュアーの負担を軽くして回す。

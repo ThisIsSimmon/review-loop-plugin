@@ -82,7 +82,8 @@ script はプラグインのキャッシュ（`~/.claude/plugins/cache/review-lo
 		"model": "gemini-4-neon-high",
 		"effort": null,
 		"readPaths": ["~/.local/share/mise", "~/.local/bin"],
-		"linkPaths": ["node_modules"]
+		"linkPaths": ["node_modules"],
+		"allowRules": []
 	},
 	"maxRounds": 5,
 	"autoCommit": false,
@@ -104,6 +105,7 @@ script はプラグインのキャッシュ（`~/.claude/plugins/cache/review-lo
 | `agy.effort` | `null` | `low` / `medium` / `high` / `xhigh` / `max`。`null` は agy の既定 |
 | `agy.readPaths` | `[]` | agy のサンドボックスの中のコマンドに読み取り専用で見せる場所（mise などで入れたツールチェーン）。絶対パスか `~/` で始まるパス（`~` は各自のホームになるので、チームで共有できる）。[テストを流させる](#agy-にテストを流させる)を参照 |
 | `agy.linkPaths` | `[]` | agy のレビュー用のコピーに、元のリポジトリの同じ場所へのリンクとして置く場所（`node_modules` など .gitignore で無視された依存）。リポジトリルートからの相対パス。ディレクトリはコピーの中に作って中身を 1 つずつリンクし（リンク先は読み取り専用）、`.cache` はリンクせずコピーの中で書けるようにする |
+| `agy.allowRules` | `[]` | agy へレビューの回だけ渡す MCP の許可ルール。`mcp(サーバー/ツール)` か `mcp(サーバー/*)` の形（`mcp(*)` と、`command(...)` など mcp 以外のルールはエラーになる）。利用者の agy の設定は変えない。[MCP のツールを使わせる](#agy-に-mcp-のツールを使わせる)を参照 |
 | `maxRounds` | `5` | レビューを出す回数の上限。達したら止めて判断を仰ぐ |
 | `autoCommit` | `false` | `true` なら確認を挟まずにコミットする |
 | `timeoutMinutes` | `30` | 1 回のレビューの打ち切り時間（レビュアーごと） |
@@ -114,7 +116,7 @@ script はプラグインのキャッシュ（`~/.claude/plugins/cache/review-lo
 
 トップレベルの `model` / `reasoningEffort` は、レビュアーが Codex だけだった頃の書き方で、`codex.model` / `codex.reasoningEffort` と同じ意味になる（両方に書くとエラー）。
 
-`reviewers`・Codex のモデルと effort（`--model` / `--effort`）・agy のモデルと effort（`--agy-model` / `--agy-effort`）・`maxRounds`・`autoCommit`・`timeoutMinutes` は、依頼文の `--reviewers codex,agy` などで Run ごとに上書きできる。設定は Run の開始時に読み、状態ファイルに保存するので、途中で設定ファイルを書き換えても進行中の Run には効かない。
+`reviewers`・Codex のモデルと effort（`--model` / `--effort`）・agy のモデルと effort（`--agy-model` / `--agy-effort`）・`maxRounds`・`autoCommit`・`timeoutMinutes` は、依頼文の `--reviewers codex,agy` などで Run ごとに上書きできる。設定は Run の開始時に読み、状態ファイルに保存するので、途中で設定ファイルを書き換えても進行中の Run には効かない（agy が MCP の拒否で止まった Run には、`request-review` の `--agy-allow-rule` でルールを足せる。[MCP のツールを使わせる](#agy-に-mcp-のツールを使わせる)）。
 
 範囲外の記録先は、1 件 1 行の Markdown の表で、`| OOS-<連番> |` で始まる行の「発見元」の欄に `review-loop <Run ID> <所見 ID>` を書く形（雛形に記入の決まりがある）。この形の行があれば、既存のファイルもそのまま使える。
 
@@ -211,7 +213,23 @@ claude plugin update review-loop@review-loop --scope project
   - 設定に関わらず、コピーが読む元のリポジトリの `.git/objects`（worktree なら共有の `.git/objects`）は読み取りを許可する。これが無いと、依頼文の `git diff HEAD <ツリー>` や `git status` が `fatal: bad object HEAD` で落ちる。そのため agy はコミット履歴の中身も読める（過去のコミットに秘密の値が入っていれば、それも読める）。
   - `bunx` は一時ディレクトリに書けず失敗することがある（`unable to write files to tempdir: EPERM`）。`./node_modules/.bin/tsc` のように直接呼べば通る。
   - 2026-12-03 に、このリポジトリの `bun test`・`tsc --incremental`・`git diff`・`git status` が agy の中で通ることを確かめた。
-- **失敗の判定**: agy は許可されていない操作を試みるとそこでレビューを終え、終了コード 0 のまま空の応答を返すことがある。構造化された最終応答（`--json-schema` の結果）が無いか、拒否された操作があれば（途中で打ち切られた不完全なレビューかもしれない）失敗として扱い、拒否された操作と実行したコマンドを `.tmp/review-loop/<run>/<ラウンド>.agy.log` に残す。
+- <a id="agy-に-mcp-のツールを使わせる"></a>**MCP のツールを使わせる**: ヘッドレスの agy（`agy -p`）は確認のダイアログを出せない。許可の無い MCP のツールを呼ぶと自動で拒否し、その場でレビューを打ち切る（終了コード 0・空の応答。2026-12-05 に agy 1.5.24 で実測）。依頼書が「DB の実測」を根拠に挙げていて、agy が MCP で裏取りしようとしたときなどに起きる。依頼書が同じなら、再実行しても同じ所で止まる。レビューで使わせてよいツールを `agy.allowRules` に書くと、レビューの回だけ許可される。
+
+  ```json
+  { "agy": { "allowRules": ["mcp(supabase/execute_sql)", "mcp(j-quants-doc-mcp/*)"] } }
+  ```
+
+  - 書式は agy の許可ルール（[Agent permissions](https://antigravity.google/docs/permissions)）のうち、ツール単位の `mcp(サーバー/ツール)` とサーバー単位の `mcp(サーバー/*)`。サーバーの名前は、agy の MCP の設定（各自の `~/.gemini/config/mcp_config.json` か、リポジトリの `.agents/mcp_config.json`）の `mcpServers` のキー。名前が違うルールは、どのツールにも当たらないだけでエラーにならない。
+  - 全サーバーを通す `mcp(*)` と、`command(...)`・`read_url(...)`・`write_file(...)` など mcp 以外のルールは、設定の検証で拒否する。agy では、`command` の許可はサンドボックスの外での実行にも効き、`read_url` はサンドボックスの通信の許可に入り、`write_file` はコピーの外へ書ける。どれも、使い捨てのコピーとサンドボックスで作った読み取り専用の代わりを破れる。MCP のサーバーも、サンドボックスとコピーの外で動く（サンドボックスの中は通信できないが、MCP のツールは DB などに届く）。許可したツールにできることは、そのままレビュアーにできることになる。
+  - このルールはレビューの回だけに効く（`read_file(...)` のルールと同じ設定に足して、`agy --settings` でその回だけ渡す）。利用者の agy の設定（`~/.gemini/antigravity-cli/settings.json`）は書き換えないので、ほかのプロジェクトや対話の agy には効かない。
+  - 利用者の agy の設定の `deny`・`ask` は引き継ぐ。agy は Deny > Ask > Allow の順で決めるので、利用者の `deny`・`ask` が勝つ。`ask` に重なるツールは、ヘッドレスでは確認を出せずに拒否され、レビューが打ち切られる。`deny` に重なるツールは使えないが、レビューは打ち切られずに続く（どちらも 2026-12-05 に agy 1.5.24 で実測）。`/review-loop:doctor` が、`agy.allowRules` に重なる `deny`・`ask` を挙げる。
+  - 許可した MCP のツールの結果は agy（Gemini）に渡るので、中身が Google に送られる。本番のデータや個人情報を返すツールは許可しない。
+  - サーバー単位の許可（`mcp(サーバー/*)`）は、そのサーバーの書き込み系のツールも通す。ツール単位で書いても、`execute_sql` のように何でも実行できるツールは書き込める。読み取り専用の接続（読み取り専用のロールや、ローカルの開発用の DB）につないだサーバーだけを許可するか、読み取りだけのツールをツール単位で書く。
+  - 未対応の版（0.5.1 以前）は、`agy` の知らないキーを設定エラーにする。設定ファイルをチームで共有しているなら、全員がプラグインを更新してからキーを書く（[更新](#更新)）。
+  - 設定は Run の開始時に状態ファイルへ保存するので、MCP の拒否で止まってから設定ファイルに足しても、進行中の Run には効かない。進行中の Run には、依頼者が許可したときだけ、`request-review` に `--agy-allow-rule 'mcp(サーバー/ツール)'`（複数ならカンマ区切り）を付けて再実行する。足したルールは状態ファイルに保存され、その Run の残りのラウンドにも効く。次の Run からも使うなら設定ファイルにも書く。
+  - 渡したルールは、Run 開始時の要約と `.tmp/review-loop/<run>/<ラウンド>.agy.log` に出る。
+  - 2026-12-05 に agy 1.5.24 で、ルールを渡さない回は `supabase/list_migrations` が拒否されて打ち切られ、`mcp(supabase/*)` を渡した回（設定ファイルと `--agy-allow-rule` の両方）は通ってレビューが最後まで終わることを確かめた。
+- **失敗の判定**: agy は許可されていない操作を試みるとそこでレビューを終え、終了コード 0 のまま空の応答を返すことがある。構造化された最終応答（`--json-schema` の結果）が無いか、拒否された操作があれば（途中で打ち切られた不完全なレビューかもしれない）失敗として扱い、拒否された操作と実行したコマンドを `.tmp/review-loop/<run>/<ラウンド>.agy.log` に残す。MCP のツールの拒否は再実行では直らないので、拒否された対象（`mcp(supabase/execute_sql)` など）と、許可するときの足し方を失敗の出力に出す。
 - **モデル**: `agy.model` が `null` だと、agy の設定（`~/.gemini/antigravity-cli/settings.json` の `model`）の既定で動く。軽いモデルが既定になっていることがあるので、レビューに使うモデルは `agy.model` で決めておくとよい（`agy models` で一覧が出る）。
 - **会話履歴**: agy には Codex の `--ephemeral` に当たるものが無く、レビューのたびに agy の会話履歴が 1 件ずつ残る。
 
@@ -252,7 +270,7 @@ bun install
 bun run check
 ```
 
-`check` は `plugin.json` と `marketplace.json` の `version` が一致しているかを確かめたうえで型検査・テスト・ビルドを行い、ビルド結果がコミット済みの `dist/` と同じことまで確かめる。ソースは `src/`（`bin/` が各 script の入口、`commands/` が各コマンド、`lib/` が共通部分）、レビュアーに渡す文面とスキーマは `src/assets/`、レビュアーごとの呼び出しは `src/lib/reviewers/`。`src/e2e.test.ts` はビルド済みの `dist/` を Bun で実行し、偽の `codex` で 1 往復を、偽の `codex` と `agy` で 2 人でのレビュー（1 人の失敗と再実行）を通す。
+`check` は `plugin.json` と `marketplace.json` の `version` が一致しているかを確かめたうえで型検査・テスト・ビルドを行い、ビルド結果がコミット済みの `dist/` と同じことまで確かめる。ソースは `src/`（`bin/` が各 script の入口、`commands/` が各コマンド、`lib/` が共通部分）、レビュアーに渡す文面とスキーマは `src/assets/`、レビュアーごとの呼び出しは `src/lib/reviewers/`。`src/e2e.test.ts` はビルド済みの `dist/` を Bun で実行し、偽の `codex` で 1 往復を、偽の `codex` と `agy` で 2 人でのレビュー（1 人の失敗と再実行）と、agy に渡す MCP の許可ルール（偽の `agy` は渡された設定を見るだけなので、許可の効き目は本物の `agy` で確かめる）を通す。
 
 手元のリポジトリをマーケットプレイスとして試すには:
 

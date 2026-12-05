@@ -65,6 +65,7 @@ describe('レビュアーの設定', () => {
 			effort: 'max',
 			readPaths: [],
 			linkPaths: [],
+			allowRules: [],
 		});
 		expect(describeConfig(config)[0]).toBe(
 			'- レビュアー: Codex（モデル 既定 / effort high）、agy（モデル gemini-4-neon-high / effort max）',
@@ -128,6 +129,22 @@ describe('レビュアーの設定', () => {
 				agy: { model: 'm', effort: null },
 			}),
 		).toEqual({ ...DEFAULT_CONFIG, agy: { ...DEFAULT_CONFIG.agy, model: 'm' } });
+		// allowRules が無かった頃（0.5.1 まで）の Run。保存済みの readPaths・linkPaths はそのまま残す
+		expect(
+			migrateStoredConfig({
+				...DEFAULT_CONFIG,
+				agy: { model: null, effort: null, readPaths: ['~/.local/bin'], linkPaths: ['node_modules'] },
+			}),
+		).toEqual({
+			...DEFAULT_CONFIG,
+			agy: {
+				model: null,
+				effort: null,
+				readPaths: ['~/.local/bin'],
+				linkPaths: ['node_modules'],
+				allowRules: [],
+			},
+		});
 		void reviewers;
 		void codex;
 		void agy;
@@ -170,6 +187,68 @@ describe('agy のサンドボックスに見せる場所', () => {
 		expect(
 			describeConfig(applyConfigOverrides({ agy: { readPaths: ['~/.local/bin'] } }, {})),
 		).not.toContain(line);
+	});
+});
+
+describe('agy に渡す許可ルール', () => {
+	test('既定は空で、mcp(サーバー/ツール) と mcp(サーバー/*) だけを受け付ける', () => {
+		expect(DEFAULT_CONFIG.agy.allowRules).toEqual([]);
+		const allowRules = [
+			'mcp(supabase/*)',
+			'mcp(j-quants-doc-mcp/*)',
+			'mcp(supabase/execute_sql)',
+			'mcp(my.server/tools/list_items)',
+		];
+		expect(applyConfigOverrides({ agy: { allowRules } }, {}).agy.allowRules).toEqual(
+			allowRules,
+		);
+		for (const rule of [
+			// 全許可と、ツール名の一部だけの *
+			'mcp(*)',
+			'mcp(*/*)',
+			'mcp(*/execute_sql)',
+			'mcp(supabase/list_*)',
+			// サーバーかツールが無い
+			'mcp(supabase)',
+			'mcp(supabase/)',
+			'mcp(/execute_sql)',
+			'mcp()',
+			// agy が読めない形（黙って無視され、拒否が再発する）
+			'mcp (supabase/execute_sql)',
+			'mcp(supabase/execute_sql) ',
+			'mcp(supabase/execute sql)',
+			'MCP(supabase/execute_sql)',
+			'mcp(supabase/execute_sql',
+			'supabase/execute_sql',
+			'',
+			// カンマは --agy-allow-rule の区切り
+			'mcp(supabase/a,b)',
+			// mcp 以外は、コピーとサンドボックスの外に届くので受け付けない
+			'command(git status)',
+			'command(*)',
+			'read_url(example.com)',
+			'write_file(/tmp/x)',
+			'read_file(/etc)',
+			'unsandboxed(bun test)',
+		])
+			expect(() => applyConfigOverrides({ agy: { allowRules: [rule] } }, {})).toThrow(
+				'mcp(サーバー/ツール) か mcp(サーバー/*) の形にしてください',
+			);
+		expect(() => applyConfigOverrides({ agy: { allowRules: 'mcp(a/b)' } }, {})).toThrow(
+			'.claude/review-loop.json の形式が不正です',
+		);
+	});
+
+	test('agy が有効で指定があるときだけ、設定の要約に載せる（サンドボックスに見せる場所とは別の行）', () => {
+		const line = '- agy に渡す許可ルール: mcp(supabase/*), mcp(j-quants-doc-mcp/*)';
+		const agy = { allowRules: ['mcp(supabase/*)', 'mcp(j-quants-doc-mcp/*)'] };
+		const summary = describeConfig(applyConfigOverrides({ reviewers: ['agy'], agy }, {}));
+		expect(summary).toContain(line);
+		expect(summary.join('\n')).not.toContain('サンドボックスに見せる場所');
+		expect(describeConfig(applyConfigOverrides({ agy }, {}))).not.toContain(line);
+		expect(
+			describeConfig(applyConfigOverrides({ reviewers: ['agy'] }, {})).join('\n'),
+		).not.toContain('許可ルール');
 	});
 });
 

@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_CONFIG } from '../lib/config';
 import {
 	checkAgyAccess,
+	checkAgyAllowRules,
 	checkBun,
 	findAllowRule,
 	findLowAgyQuotas,
@@ -152,6 +153,53 @@ describe('checkAgyAccess', () => {
 			expect(missing.detail).not.toContain('readPaths: ~/tools');
 		} finally {
 			await rm(base, { recursive: true, force: true });
+		}
+	});
+});
+
+describe('checkAgyAllowRules', () => {
+	test('利用者の agy の設定の deny・ask に重なるルールがあれば warn で挙げ、無ければ ok', async () => {
+		const home = await mkdtemp(join(tmpdir(), 'doctor-agy-rules-'));
+		try {
+			const config = {
+				agy: {
+					...DEFAULT_CONFIG.agy,
+					allowRules: ['mcp(supabase/*)', 'mcp(fmp/quote)', 'mcp(j-quants-doc-mcp/*)'],
+				},
+			};
+			const ok = {
+				label: 'agy に渡す許可ルール',
+				status: 'ok' as const,
+				detail: 'mcp(supabase/*), mcp(fmp/quote), mcp(j-quants-doc-mcp/*)',
+			};
+			// 設定ファイルが無い
+			expect(await checkAgyAllowRules(config, home)).toEqual(ok);
+			const settingsDir = join(home, '.gemini', 'antigravity-cli');
+			await mkdir(settingsDir, { recursive: true });
+			const writeSettings = (permissions: unknown) =>
+				writeFile(join(settingsDir, 'settings.json'), JSON.stringify({ permissions }));
+			// allow と、重ならない deny・ask は問題にしない
+			await writeSettings({
+				allow: ['mcp(supabase/execute_sql)'],
+				deny: ['command(rm -rf)', 'mcp(edinetdb/*)'],
+				ask: ['mcp(fmp/profile)', 1],
+			});
+			expect(await checkAgyAllowRules(config, home)).toEqual(ok);
+			await writeSettings({
+				deny: ['mcp(fmp/*)'],
+				ask: ['mcp(supabase/apply_migration)'],
+			});
+			const overridden = await checkAgyAllowRules(config, home);
+			expect(overridden.status).toBe('warn');
+			expect(overridden.detail.split('\n')).toEqual([
+				ok.detail,
+				'利用者の agy の設定に負けるルール:',
+				'mcp(fmp/quote): 利用者の deny の mcp(fmp/*) が優先される（そのツールは使えないまま、レビューは続く）',
+				'mcp(supabase/*): 利用者の ask の mcp(supabase/apply_migration) が優先される（呼ぶと確認を出せずに拒否され、レビューが打ち切られる）',
+			]);
+			expect(overridden.hint).toContain('permissions の deny・ask');
+		} finally {
+			await rm(home, { recursive: true, force: true });
 		}
 	});
 });

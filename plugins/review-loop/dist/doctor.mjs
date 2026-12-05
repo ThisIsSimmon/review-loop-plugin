@@ -859,6 +859,8 @@ var RepoRelativePathSchema = pipe(string(), minLength(1), check((path) => !path.
 var NonEmptyStringSchema = pipe(string(), minLength(1));
 var AgyReadPathSchema = pipe(string(), check((path) => path === "~" || path.startsWith("~/") || path.startsWith("/"), "\u7D76\u5BFE\u30D1\u30B9\u304B ~/ \u3067\u59CB\u307E\u308B\u30D1\u30B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044"), check((path) => !/[*()]/.test(path), "* \u3068\u62EC\u5F27\u306F\u4F7F\u3048\u307E\u305B\u3093\uFF08agy \u306E\u8A31\u53EF\u30EB\u30FC\u30EB\u306B 1 \u3064\u306E\u5834\u6240\u3068\u3057\u3066\u6E21\u3057\u307E\u3059\uFF09"));
 var AgyLinkPathSchema = pipe(RepoRelativePathSchema, check((path) => path.split(/[\\/]/)[0] !== ".git", ".git \u306E\u4E2D\u306F\u6307\u5B9A\u3067\u304D\u307E\u305B\u3093"));
+var AGY_ALLOW_RULE_PATTERN = /^mcp\([^\s/()*,]+\/(?:\*|[^\s()*,]+)\)$/;
+var AgyAllowRuleSchema = pipe(string(), regex(AGY_ALLOW_RULE_PATTERN, "mcp(\u30B5\u30FC\u30D0\u30FC/\u30C4\u30FC\u30EB) \u304B mcp(\u30B5\u30FC\u30D0\u30FC/*) \u306E\u5F62\u306B\u3057\u3066\u304F\u3060\u3055\u3044\uFF08mcp(*) \u3068\u3001command\u30FBread_url \u306A\u3069 mcp \u4EE5\u5916\u306E\u64CD\u4F5C\u306F\u6307\u5B9A\u3067\u304D\u307E\u305B\u3093\uFF09"));
 var CodexConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
   reasoningEffort: nullable(picklist(REASONING_EFFORTS))
@@ -867,7 +869,8 @@ var AgyConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
   effort: nullable(picklist(AGY_EFFORTS)),
   readPaths: array(AgyReadPathSchema),
-  linkPaths: array(AgyLinkPathSchema)
+  linkPaths: array(AgyLinkPathSchema),
+  allowRules: array(AgyAllowRuleSchema)
 });
 var ReviewersSchema = pipe(array(picklist(REVIEWER_IDS)), minLength(1, "\u30EC\u30D3\u30E5\u30A2\u30FC\u3092 1 \u3064\u4EE5\u4E0A\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044"), check((ids) => new Set(ids).size === ids.length, "\u540C\u3058\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059"));
 var ReviewLoopConfigSchema = object({
@@ -886,7 +889,7 @@ var ReviewLoopConfigSchema = object({
 var DEFAULT_CONFIG2 = {
   reviewers: ["codex"],
   codex: { model: null, reasoningEffort: null },
-  agy: { model: null, effort: null, readPaths: [], linkPaths: [] },
+  agy: { model: null, effort: null, readPaths: [], linkPaths: [], allowRules: [] },
   maxRounds: 5,
   autoCommit: false,
   timeoutMinutes: 30,
@@ -996,6 +999,7 @@ var describeConfig = (config) => [
   ...config.reviewers.includes("agy") && (config.agy.readPaths.length > 0 || config.agy.linkPaths.length > 0) ? [
     `- agy \u306E\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u898B\u305B\u308B\u5834\u6240: \u8AAD\u307F\u53D6\u308A ${config.agy.readPaths.join(", ") || "\u306A\u3057"} / \u30EA\u30F3\u30AF ${config.agy.linkPaths.join(", ") || "\u306A\u3057"}`
   ] : [],
+  ...config.reviewers.includes("agy") && config.agy.allowRules.length > 0 ? [`- agy \u306B\u6E21\u3059\u8A31\u53EF\u30EB\u30FC\u30EB: ${config.agy.allowRules.join(", ")}`] : [],
   `- \u8A2D\u5B9A: \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
   `- lint: ${config.lintCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"} / \u30C6\u30B9\u30C8: ${config.testCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"}`,
   `- \u7BC4\u56F2\u5916\u306E\u8A18\u9332\u5148: ${config.outOfScopeFile}`
@@ -1357,6 +1361,20 @@ var parsePicklistFlag = (options, value, flag) => {
 };
 var parseReasoningEffort = (value, flag = "--effort") => parsePicklistFlag(REASONING_EFFORTS, value, flag);
 var parseAgyEffort = (value, flag = "--agy-effort") => parsePicklistFlag(AGY_EFFORTS, value, flag);
+var parseAgyAllowRules = (value, flag = "--agy-allow-rule") => {
+  if (value === undefined)
+    return;
+  const rules = value.split(",").map((item) => item.trim()).filter((item) => item !== "");
+  if (rules.length === 0)
+    throw new Error(`${flag} \u304C\u7A7A\u3067\u3059`);
+  for (const rule of rules) {
+    const parsed = safeParse(AgyAllowRuleSchema, rule);
+    if (!parsed.success) {
+      throw new Error(`${flag} \u306E ${rule} \u304C\u4E0D\u6B63\u3067\u3059: ${formatIssues(parsed.issues)}`);
+    }
+  }
+  return rules;
+};
 var parseReviewerList = (value, flag = "--reviewers") => {
   if (value === undefined)
     return;
@@ -1539,9 +1557,11 @@ var AgyResultSchema = object({
     display_name: optional(string())
   })))
 });
+var PERMISSION_DENIED_PATTERN = /permission check failed for (\w+) "([^"]+)"/;
 var parseAgyStream = (stdout) => {
   let result = null;
   const commands = [];
+  const deniedRules = new Set;
   for (const line of stdout.split(`
 `)) {
     if (line.trim() === "")
@@ -1566,15 +1586,53 @@ var parseAgyStream = (stdout) => {
     if (step?.state === "DONE" && typeof command === "string") {
       commands.push(command);
     }
+    const errorText = step?.tool_info?.error?.message;
+    if (step?.state === "ERROR" && typeof errorText === "string") {
+      const denied = PERMISSION_DENIED_PATTERN.exec(errorText);
+      if (denied !== null)
+        deniedRules.add(`${denied[1]}(${denied[2]})`);
+    }
   }
-  return { result, commands };
+  return { result, commands, deniedRules: [...deniedRules] };
 };
-var judgeAgyRun = (run, timeoutMinutes) => {
-  const { result, commands } = parseAgyStream(run.stdout);
-  const denied = (result?.denied_actions ?? []).map((item) => item.display_name ?? item.action ?? "\u4E0D\u660E");
+var parseMcpRule = (rule) => {
+  const target = /^mcp\((.*)\)$/s.exec(rule)?.[1];
+  if (target === undefined)
+    return null;
+  if (target === "*")
+    return { server: "*", tool: "*" };
+  const slash = target.indexOf("/");
+  return slash <= 0 ? null : { server: target.slice(0, slash), tool: target.slice(slash + 1) };
+};
+var mcpRulesOverlap = (a, b) => {
+  const x = parseMcpRule(a);
+  const y = parseMcpRule(b);
+  if (x === null || y === null)
+    return false;
+  if (x.server === "*" || y.server === "*")
+    return true;
+  return x.server === y.server && (x.tool === "*" || y.tool === "*" || x.tool === y.tool);
+};
+var HINT_SAFE_MCP_RULE = /^mcp\([A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]+\)$/;
+var describeMcpDenial = (targets, allowRules) => {
+  const missing = targets.filter((target) => !allowRules.some((rule) => mcpRulesOverlap(rule, target)));
+  if (targets.length > 0 && missing.length === 0) {
+    return `agy \u304C MCP \u306E\u30C4\u30FC\u30EB\uFF08${targets.join("\u3001")}\uFF09\u3092\u547C\u307C\u3046\u3068\u3057\u3066\u62D2\u5426\u3055\u308C\u3001\u30EC\u30D3\u30E5\u30FC\u304C\u9014\u4E2D\u3067\u6253\u3061\u5207\u3089\u308C\u307E\u3057\u305F\u3002\u8A31\u53EF\u30EB\u30FC\u30EB\uFF08${allowRules.join(", ")}\uFF09\u306F\u6E21\u3057\u3066\u3044\u307E\u3059\u3002\u5229\u7528\u8005\u306E agy \u306E\u8A2D\u5B9A\uFF08~/.gemini/antigravity-cli/settings.json \u306E permissions \u306E ask \u3084\u3001toolPermission \u306E strict\uFF09\u304C\u8A31\u53EF\u3088\u308A\u512A\u5148\u3055\u308C\u3066\u3044\u306A\u3044\u304B\u78BA\u304B\u3081\u3001\u4F9D\u983C\u8005\u306B\u5831\u544A\u3057\u3066\u304F\u3060\u3055\u3044`;
+  }
+  const [what, rule] = missing.length === 0 ? [
+    "MCP \u306E\u30C4\u30FC\u30EB",
+    "'mcp(<\u30B5\u30FC\u30D0\u30FC>/<\u30C4\u30FC\u30EB>)'\uFF08\u5BFE\u8C61\u306F\u30ED\u30B0\u306E\u300Cpermission check failed for mcp\u300D\u306E\u884C\u3067\u78BA\u304B\u3081\u308B\uFF09"
+  ] : [`MCP \u306E\u30C4\u30FC\u30EB\uFF08${missing.join("\u3001")}\uFF09`, `'${missing.join(",")}'`];
+  return `agy \u304C\u3001\u8A31\u53EF\u3057\u3066\u3044\u306A\u3044 ${what}\u3092\u547C\u307C\u3046\u3068\u3057\u3066\u3001\u30EC\u30D3\u30E5\u30FC\u304C\u9014\u4E2D\u3067\u6253\u3061\u5207\u3089\u308C\u307E\u3057\u305F\u3002\u8A31\u53EF\u3057\u306A\u3044\u9650\u308A\u3001\u518D\u5B9F\u884C\u3057\u3066\u3082\u540C\u3058\u6240\u3067\u6B62\u307E\u308A\u307E\u3059\u3002\u4F9D\u983C\u8005\u306B\u5831\u544A\u3057\u3001\u8A31\u53EF\u3059\u308B\u304B\u3092\u6C7A\u3081\u3066\u3082\u3089\u3063\u3066\u304F\u3060\u3055\u3044\u3002\u8A31\u53EF\u3059\u308B\u3068\u304D\u306F\u3001request-review \u306B --agy-allow-rule ${rule} \u3092\u4ED8\u3051\u3066\u518D\u5B9F\u884C\u3057\u307E\u3059\uFF08\u3053\u306E Run \u306E\u6B8B\u308A\u306E\u30E9\u30A6\u30F3\u30C9\u306B\u3082\u52B9\u304F\u3002\u6B21\u306E Run \u304B\u3089\u3082\u4F7F\u3046\u306A\u3089 ${PROJECT_CONFIG_PATH} \u306E agy.allowRules \u306B\u8DB3\u3059\uFF09\u3002\u8A31\u53EF\u305B\u305A\u306B\u3001\u3053\u306E\u30E9\u30A6\u30F3\u30C9\u3092\u6B8B\u308A\u306E\u30EC\u30D3\u30E5\u30A2\u30FC\u3060\u3051\u3067\u9032\u3081\u308B\u306A\u3089 --skip-reviewer agy \u3092\u4F7F\u3044\u307E\u3059`;
+};
+var judgeAgyRun = (run, timeoutMinutes, allowRules = []) => {
+  const { result, commands, deniedRules } = parseAgyStream(run.stdout);
+  const deniedActions = result?.denied_actions ?? [];
+  const denied = deniedActions.map((item) => item.display_name ?? item.action ?? "\u4E0D\u660E");
   const notes = [
     `\u5B9F\u884C\u3057\u305F\u30B3\u30DE\u30F3\u30C9: ${commands.length === 0 ? "\u306A\u3057" : commands.join(" / ")}`,
-    ...denied.length === 0 ? [] : [`\u62D2\u5426\u3055\u308C\u305F\u64CD\u4F5C: ${denied.join("\u3001")}`]
+    ...denied.length === 0 ? [] : [`\u62D2\u5426\u3055\u308C\u305F\u64CD\u4F5C: ${denied.join("\u3001")}`],
+    ...deniedRules.length === 0 ? [] : [`\u62D2\u5426\u3055\u308C\u305F\u5BFE\u8C61: ${deniedRules.join("\u3001")}`]
   ];
   const failed = (message) => ({
     notes,
@@ -1591,6 +1649,9 @@ var judgeAgyRun = (run, timeoutMinutes) => {
   }
   if (result.status !== "SUCCESS" || result.finished_reason !== undefined) {
     return failed(`agy \u304C\u6700\u5F8C\u307E\u3067\u7D42\u308F\u308A\u307E\u305B\u3093\u3067\u3057\u305F\uFF08status ${result.status}${result.finished_reason === undefined ? "" : ` / ${result.finished_reason}`}${result.error ? `: ${result.error}` : ""}\uFF09`);
+  }
+  if (deniedActions.some((item) => item.action === "mcp")) {
+    return failed(describeMcpDenial(deniedRules.filter((rule) => HINT_SAFE_MCP_RULE.test(rule)), allowRules));
   }
   if (denied.length > 0) {
     return failed(`agy \u304C\u8A31\u53EF\u3055\u308C\u3066\u3044\u306A\u3044\u64CD\u4F5C\uFF08${denied.join("\u3001")}\uFF09\u3092\u8A66\u307F\u3001\u30EC\u30D3\u30E5\u30FC\u304C\u9014\u4E2D\u3067\u7D42\u308F\u3063\u305F\u304A\u305D\u308C\u304C\u3042\u308A\u307E\u3059\u3002\u540C\u3058\u30B3\u30DE\u30F3\u30C9\u3067\u518D\u5B9F\u884C\u3059\u308B\u304B\u3001\u4F9D\u983C\u8005\u306B\u5831\u544A\u3057\u3066\u304F\u3060\u3055\u3044`);
@@ -1678,9 +1739,15 @@ var prepareSandboxAccess = async (input) => {
 var userAgySettingsPath = (home) => join5(home, ".gemini", "antigravity-cli", "settings.json");
 var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var buildAgySettings = (userSettings, rules) => {
+  if (rules.length === 0)
+    return null;
   const permissions = isRecord2(userSettings) && isRecord2(userSettings.permissions) ? userSettings.permissions : {};
   const allow = Array.isArray(permissions.allow) ? permissions.allow : [];
   return { permissions: { ...permissions, allow: [...allow, ...rules] } };
+};
+var userPermissionRules = (userSettings, list) => {
+  const rules = isRecord2(userSettings) && isRecord2(userSettings.permissions) ? userSettings.permissions[list] : undefined;
+  return Array.isArray(rules) ? rules.filter((rule) => typeof rule === "string") : [];
 };
 var readUserAgySettings = async (home) => {
   const text = await readTextIfExists(userAgySettingsPath(home)).catch(() => null);
@@ -1718,24 +1785,30 @@ var agyReviewer = {
     }
     try {
       const home = homedir();
+      const { allowRules } = invocation.agy;
       let access;
+      let settings;
       try {
         access = await prepareSandboxAccess({
           copyDir: copy.dir,
           repoRoot: invocation.repoRoot,
-          readPaths: invocation.sandbox.readPaths,
-          linkPaths: invocation.sandbox.linkPaths,
+          readPaths: invocation.agy.readPaths,
+          linkPaths: invocation.agy.linkPaths,
           home
         });
-        if (access.rules.length > 0) {
-          await writeJson(settingsPath, buildAgySettings(await readUserAgySettings(home), access.rules));
-        }
+        settings = buildAgySettings(await readUserAgySettings(home), [
+          ...access.rules,
+          ...allowRules
+        ]);
+        if (settings !== null)
+          await writeJson(settingsPath, settings);
       } catch (error) {
         return notStarted(`agy \u306E\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u898B\u305B\u308B\u5834\u6240\u3092\u7528\u610F\u3067\u304D\u307E\u305B\u3093: ${errorMessage(error)}`);
       }
-      const args = argsFor(access.rules.length > 0);
+      const args = argsFor(settings !== null);
       const accessNotes = [
         ...access.rules.length === 0 ? [] : [`\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u8AAD\u307F\u53D6\u308A\u5C02\u7528\u3067\u898B\u305B\u308B\u5834\u6240: ${access.rules.join(" ")}`],
+        ...allowRules.length === 0 ? [] : [`MCP \u306E\u8A31\u53EF\u30EB\u30FC\u30EB\uFF08agy.allowRules\uFF09: ${allowRules.join(" ")}`],
         ...access.notes
       ];
       let run;
@@ -1749,7 +1822,7 @@ var agyReviewer = {
       } catch (error) {
         return notStarted(`agy \u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093: ${errorMessage(error)}`, accessNotes);
       }
-      const judged = judgeAgyRun(run, invocation.timeoutMinutes);
+      const judged = judgeAgyRun(run, invocation.timeoutMinutes, allowRules);
       return {
         commandLine: `(cd ${copy.dir}) ${describe(args)}`,
         process: run,
@@ -1942,6 +2015,24 @@ var checkAgyAccess = async (root, config, home = homedir2()) => {
     hint: "\u30C4\u30FC\u30EB\u306E\u7F6E\u304D\u5834\u6240\u3092\u78BA\u304B\u3081\u308B\u304B\u3001\u4F9D\u5B58\u3092\u5165\u308C\u308B\uFF08bun install \u306A\u3069\uFF09"
   };
 };
+var checkAgyAllowRules = async (config, home = homedir2()) => {
+  const label = "agy \u306B\u6E21\u3059\u8A31\u53EF\u30EB\u30FC\u30EB";
+  const { allowRules } = config.agy;
+  const settings = await readUserAgySettings(home);
+  const effects = {
+    deny: "\u305D\u306E\u30C4\u30FC\u30EB\u306F\u4F7F\u3048\u306A\u3044\u307E\u307E\u3001\u30EC\u30D3\u30E5\u30FC\u306F\u7D9A\u304F",
+    ask: "\u547C\u3076\u3068\u78BA\u8A8D\u3092\u51FA\u305B\u305A\u306B\u62D2\u5426\u3055\u308C\u3001\u30EC\u30D3\u30E5\u30FC\u304C\u6253\u3061\u5207\u3089\u308C\u308B"
+  };
+  const overridden = ["deny", "ask"].flatMap((list) => userPermissionRules(settings, list).flatMap((userRule) => allowRules.filter((rule) => mcpRulesOverlap(userRule, rule)).map((rule) => `${rule}: \u5229\u7528\u8005\u306E ${list} \u306E ${userRule} \u304C\u512A\u5148\u3055\u308C\u308B\uFF08${effects[list]}\uFF09`)));
+  const summary = allowRules.join(", ");
+  return overridden.length === 0 ? { label, status: "ok", detail: summary } : {
+    label,
+    status: "warn",
+    detail: [summary, "\u5229\u7528\u8005\u306E agy \u306E\u8A2D\u5B9A\u306B\u8CA0\u3051\u308B\u30EB\u30FC\u30EB:", ...overridden].join(`
+`),
+    hint: "~/.gemini/antigravity-cli/settings.json \u306E permissions \u306E deny\u30FBask \u3092\u898B\u76F4\u3059\u304B\u3001\u305D\u306E\u30C4\u30FC\u30EB\u3092\u4F7F\u308F\u306A\u3044\u524D\u63D0\u3067\u30EC\u30D3\u30E5\u30FC\u3092\u983C\u3080\uFF08agy \u306F deny\u30FBask \u3092\u8A31\u53EF\u3088\u308A\u512A\u5148\u3059\u308B\uFF09"
+  };
+};
 var REVIEWER_CHECKS = {
   codex: checkCodex,
   agy: checkAgy
@@ -2120,6 +2211,9 @@ var main = async (args) => {
     results.push(result, await checkAllowRule(root));
     if (config?.reviewers.includes("agy")) {
       results.push(await checkAgyAccess(root, config));
+      if (config.agy.allowRules.length > 0) {
+        results.push(await checkAgyAllowRules(config));
+      }
     }
     if (config !== null) {
       const run = switches.has("--run-commands");

@@ -34,6 +34,7 @@ allowed-tools: Bash(bun ${CLAUDE_PLUGIN_ROOT}/dist/*)
 | `reviewers` | `["codex"]` | レビュアー。`["codex"]` / `["agy"]` / `["codex", "agy"]` |
 | `codex.model` / `codex.reasoningEffort` | `null` | Codex のモデルと effort。`null` は Codex の既定（トップレベルの `model` / `reasoningEffort` も同じ意味） |
 | `agy.model` / `agy.effort` | `null` | agy のモデル（`agy models` の ID）と effort（`low`〜`max`）。`null` は agy の既定 |
+| `agy.allowRules` | `[]` | agy へレビューの回だけ渡す MCP の許可ルール（`mcp(サーバー/ツール)` か `mcp(サーバー/*)`）。足すかどうかは依頼者が決める |
 | `maxRounds` | `5` | レビューを出す回数の上限 |
 | `autoCommit` | `false` | `true` なら確認を挟まずにコミットする |
 | `timeoutMinutes` | `30` | 1 回のレビューの打ち切り時間（レビュアーごと） |
@@ -73,6 +74,7 @@ bun ${CLAUDE_PLUGIN_ROOT}/dist/request-review.mjs --run <run>
 - 2 回目以降も同じコマンド。script が「前回のスナップショットからの差分のみ」と前回の対応表（全レビュアーの所見の分）をレビュアーに渡す。
 - 失敗（タイムアウト・CLI のエラー・応答の形式不正・agy が許可されていない操作を試みて途中で終わった、など）は、1 人でも失敗すれば工程 `review_failed` になり、出力にレビュアーごとの理由とログ（`.tmp/review-loop/<run>/<ラウンド>.<レビュアー>.log`）の場所が出る。原因を見て、同じコマンドで再実行するか、依頼者に報告する。原因を見ずに再実行しない。再実行では、作業ツリーを変えていなければ成功したレビュアーの結果を使い回し、失敗したレビュアーだけが動く。
 - 失敗が続く（agy の利用枠切れなど）ときは依頼者に報告する。依頼者がそのラウンドを残りのレビュアーだけで進めると決めたときだけ、`--skip-reviewer agy` を付けて再実行する。自分の判断では外さない。
+- agy が許可の無い MCP のツールを呼ぼうとして打ち切られたとき（出力に、拒否された対象が `mcp(サーバー/ツール)` の形で出る）は、許可しない限り再実行しても同じ所で止まる。再実行せず、拒否されたツールと、許可するとその結果が agy（Gemini）に渡ることを依頼者に伝えて、判断を仰ぐ。依頼者が許可したときだけ、`--agy-allow-rule 'mcp(サーバー/ツール)'`（複数ならカンマ区切り）を付けて再実行する。足したルールはその Run の残りのラウンドにも効く。自分の判断ではルールを足さない。`.claude/review-loop.json` の `agy.allowRules` に書くのも、依頼者が頼んだときだけにする（書いても進行中の Run には効かず、次の Run から効く）。
 
 ### 4. 所見の精査
 

@@ -19,6 +19,7 @@ import {
 	buildAgySettings,
 	expandHome,
 	judgeAgyRun,
+	mcpRulesOverlap,
 	parseAgyStream,
 	prepareSandboxAccess,
 } from './agy';
@@ -43,6 +44,30 @@ const commandStep = (command: string) =>
 	});
 const resultEvent = (result: Record<string, unknown>) =>
 	event({ event: 'result', result });
+// 2026-12-05 に agy 1.5.24 が返した、許可の無い MCP のツールを呼んだときのイベントの形
+const mcpDeniedStep = (server: string, tool: string) =>
+	event({
+		event: 'step_update',
+		step_update: {
+			step_index: 19,
+			state: 'ERROR',
+			step_type: 'tool',
+			tool_name: 'call_mcp_tool',
+			tool_info: {
+				name: 'call_mcp_tool',
+				parameters: { Arguments: { query: 'SELECT 1' }, ServerName: server, ToolName: tool },
+				error: {
+					type: 'TOOL_ERROR',
+					message: `permission check failed for mcp "${server}/${tool}": user denied permission for mcp(${server}/${tool})\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.`,
+				},
+			},
+		},
+	});
+const mcpDeniedResult = resultEvent({
+	status: 'SUCCESS',
+	response: '',
+	denied_actions: [{ action: 'mcp', display_name: 'McpTool' }],
+});
 
 const processResult = (
 	stdout: string,
@@ -211,6 +236,37 @@ describe('buildAgySettings', () => {
 			permissions: { allow: ['read_file(/tools)'] },
 		});
 	});
+
+	test('MCP の許可ルールだけでも設定を作り、足すルールが無ければ null（--settings を付けない）', () => {
+		expect(
+			buildAgySettings(
+				{ permissions: { ask: ['mcp(supabase/apply_migration)'], deny: ['mcp(fmp/*)'] } },
+				['mcp(supabase/*)'],
+			),
+		).toEqual({
+			permissions: {
+				allow: ['mcp(supabase/*)'],
+				ask: ['mcp(supabase/apply_migration)'],
+				deny: ['mcp(fmp/*)'],
+			},
+		});
+		expect(
+			buildAgySettings({ permissions: { allow: ['command(bun lint)'] } }, []),
+		).toBeNull();
+	});
+});
+
+describe('mcpRulesOverlap', () => {
+	test('同じサーバーの同じツールか、どちらかが * のときに重なる', () => {
+		expect(mcpRulesOverlap('mcp(supabase/*)', 'mcp(supabase/execute_sql)')).toBe(true);
+		expect(mcpRulesOverlap('mcp(supabase/execute_sql)', 'mcp(supabase/*)')).toBe(true);
+		expect(mcpRulesOverlap('mcp(supabase/execute_sql)', 'mcp(supabase/execute_sql)')).toBe(true);
+		expect(mcpRulesOverlap('mcp(*)', 'mcp(supabase/execute_sql)')).toBe(true);
+		expect(mcpRulesOverlap('mcp(supabase/list_tables)', 'mcp(supabase/execute_sql)')).toBe(false);
+		expect(mcpRulesOverlap('mcp(fmp/*)', 'mcp(supabase/execute_sql)')).toBe(false);
+		expect(mcpRulesOverlap('command(*)', 'mcp(supabase/execute_sql)')).toBe(false);
+		expect(mcpRulesOverlap('mcp(supabase)', 'mcp(supabase/execute_sql)')).toBe(false);
+	});
 });
 
 describe('parseAgyStream', () => {
@@ -225,12 +281,62 @@ describe('parseAgyStream', () => {
 		expect(parseAgyStream(stream)).toEqual({
 			result: { status: 'SUCCESS', structured_output: output },
 			commands: ['git diff HEAD abc'],
+			deniedRules: [],
 		});
 		expect(parseAgyStream('').result).toBeNull();
+	});
+
+	test('権限で拒否されたツールのエラー文から、拒否された対象をルールの形で取り出す（重複は 1 つ）', () => {
+		const stream = [
+			// 権限と関係のないツールのエラーは拾わない
+			event({
+				event: 'step_update',
+				step_update: {
+					state: 'ERROR',
+					tool_info: { error: { type: 'TOOL_ERROR', message: 'file does not exist' } },
+				},
+			}),
+			mcpDeniedStep('supabase', 'execute_sql'),
+			mcpDeniedStep('supabase', 'execute_sql'),
+			mcpDeniedStep('j-quants-doc-mcp', 'search'),
+			mcpDeniedResult,
+		].join('\n');
+		expect(parseAgyStream(stream).deniedRules).toEqual([
+			'mcp(supabase/execute_sql)',
+			'mcp(j-quants-doc-mcp/search)',
+		]);
 	});
 });
 
 describe('judgeAgyRun', () => {
+	test('利用者の deny に当たったツールはエラーになるだけで打ち切られないので、成功のままにして対象をログに残す', () => {
+		// 2026-12-05 に agy 1.5.24 で実測した形（denied_actions は付かず、最終応答まで進む）
+		const denyStep = event({
+			event: 'step_update',
+			step_update: {
+				state: 'ERROR',
+				tool_name: 'call_mcp_tool',
+				tool_info: {
+					parameters: { ServerName: 'supabase', ToolName: 'list_migrations' },
+					error: {
+						type: 'TOOL_ERROR',
+						message:
+							'permission check failed for mcp "supabase/list_migrations": Permission denied for mcp(supabase/list_migrations). Matches user-configured deny rule.',
+					},
+				},
+			},
+		});
+		const judged = judgeAgyRun(
+			processResult(
+				[denyStep, resultEvent({ status: 'SUCCESS', structured_output: output })].join('\n'),
+			),
+			30,
+			['mcp(supabase/*)'],
+		);
+		expect(judged.outcome).toEqual({ ok: true, output });
+		expect(judged.notes).toContain('拒否された対象: mcp(supabase/list_migrations)');
+	});
+
 	test('構造化された最終応答があれば成功にし、実行したコマンドをログに残す', () => {
 		const judged = judgeAgyRun(
 			processResult(
@@ -276,6 +382,77 @@ describe('judgeAgyRun', () => {
 				30,
 			).outcome,
 		).toEqual({ ok: false, message: expect.stringContaining('（Edit）') });
+	});
+
+	test('MCP の拒否は、拒否された対象と、この Run・次の Run への足し方を案内する（再実行は勧めない）', () => {
+		const judged = judgeAgyRun(
+			processResult(
+				[
+					mcpDeniedStep('supabase', 'execute_sql'),
+					mcpDeniedStep('fmp', 'quote'),
+					mcpDeniedResult,
+				].join('\n'),
+			),
+			30,
+			// 関係のないルールを渡していても、足りない対象として案内する
+			['mcp(j-quants-doc-mcp/*)'],
+		);
+		if (judged.outcome.ok) throw new Error('失敗のはず');
+		const { message } = judged.outcome;
+		expect(message).toContain('許可していない MCP のツール（mcp(supabase/execute_sql)、mcp(fmp/quote)）');
+		expect(message).toContain('再実行しても同じ所で止まります');
+		expect(message).toContain("--agy-allow-rule 'mcp(supabase/execute_sql),mcp(fmp/quote)'");
+		expect(message).toContain('.claude/review-loop.json の agy.allowRules');
+		expect(message).toContain('--skip-reviewer agy');
+		expect(message).not.toContain('同じコマンドで再実行するか');
+		expect(judged.notes).toContain('拒否された操作: McpTool');
+		expect(judged.notes).toContain('拒否された対象: mcp(supabase/execute_sql)、mcp(fmp/quote)');
+	});
+
+	test('渡した許可ルールに入っている対象が拒否されたら、利用者の agy の設定を確かめるよう案内する', () => {
+		const judged = judgeAgyRun(
+			processResult([mcpDeniedStep('supabase', 'apply_migration'), mcpDeniedResult].join('\n')),
+			30,
+			['mcp(supabase/*)'],
+		);
+		if (judged.outcome.ok) throw new Error('失敗のはず');
+		expect(judged.outcome.message).toContain('許可ルール（mcp(supabase/*)）は渡しています');
+		expect(judged.outcome.message).toContain('permissions の ask');
+		expect(judged.outcome.message).not.toContain('--agy-allow-rule');
+	});
+
+	test('MCP の拒否で対象が読み取れないか、名前にシェルで意味を持つ文字があれば、対象を載せずにログの見方を案内する', () => {
+		for (const stream of [
+			mcpDeniedResult,
+			// agy の出力の文字列を、そのままコマンドの例に入れない（空白のあるもの・無いもの）
+			[mcpDeniedStep("x'; rm -rf ~; '", 'tool name'), mcpDeniedResult].join('\n'),
+			[mcpDeniedStep('srv', "q';id;'"), mcpDeniedResult].join('\n'),
+			[mcpDeniedStep('srv$(id)', 'q'), mcpDeniedResult].join('\n'),
+			[mcpDeniedStep('srv', 'q`id`'), mcpDeniedResult].join('\n'),
+		]) {
+			const judged = judgeAgyRun(processResult(stream), 30);
+			if (judged.outcome.ok) throw new Error('失敗のはず');
+			expect(judged.outcome.message).toContain('許可していない MCP のツールを呼ぼうとして');
+			expect(judged.outcome.message).toContain("--agy-allow-rule 'mcp(<サーバー>/<ツール>)'");
+			expect(judged.outcome.message).toContain('permission check failed for mcp');
+			expect(judged.outcome.message).not.toMatch(/rm -rf|id;|\$\(id\)|`id`/);
+		}
+		// 載せてよい対象と混ざっていれば、載せてよい対象だけを案内する
+		const mixed = judgeAgyRun(
+			processResult(
+				[
+					mcpDeniedStep('srv', "q';id;'"),
+					mcpDeniedStep('j-quants-doc-mcp', 'docs/search.v2'),
+					mcpDeniedResult,
+				].join('\n'),
+			),
+			30,
+		);
+		if (mixed.outcome.ok) throw new Error('失敗のはず');
+		expect(mixed.outcome.message).toContain(
+			"--agy-allow-rule 'mcp(j-quants-doc-mcp/docs/search.v2)' を付けて",
+		);
+		expect(mixed.outcome.message).not.toContain('id;');
 	});
 
 	test.each([

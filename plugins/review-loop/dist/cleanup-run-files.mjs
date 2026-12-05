@@ -862,6 +862,8 @@ var RepoRelativePathSchema = pipe(string(), minLength(1), check((path) => !path.
 var NonEmptyStringSchema = pipe(string(), minLength(1));
 var AgyReadPathSchema = pipe(string(), check((path) => path === "~" || path.startsWith("~/") || path.startsWith("/"), "\u7D76\u5BFE\u30D1\u30B9\u304B ~/ \u3067\u59CB\u307E\u308B\u30D1\u30B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044"), check((path) => !/[*()]/.test(path), "* \u3068\u62EC\u5F27\u306F\u4F7F\u3048\u307E\u305B\u3093\uFF08agy \u306E\u8A31\u53EF\u30EB\u30FC\u30EB\u306B 1 \u3064\u306E\u5834\u6240\u3068\u3057\u3066\u6E21\u3057\u307E\u3059\uFF09"));
 var AgyLinkPathSchema = pipe(RepoRelativePathSchema, check((path) => path.split(/[\\/]/)[0] !== ".git", ".git \u306E\u4E2D\u306F\u6307\u5B9A\u3067\u304D\u307E\u305B\u3093"));
+var AGY_ALLOW_RULE_PATTERN = /^mcp\([^\s/()*,]+\/(?:\*|[^\s()*,]+)\)$/;
+var AgyAllowRuleSchema = pipe(string(), regex(AGY_ALLOW_RULE_PATTERN, "mcp(\u30B5\u30FC\u30D0\u30FC/\u30C4\u30FC\u30EB) \u304B mcp(\u30B5\u30FC\u30D0\u30FC/*) \u306E\u5F62\u306B\u3057\u3066\u304F\u3060\u3055\u3044\uFF08mcp(*) \u3068\u3001command\u30FBread_url \u306A\u3069 mcp \u4EE5\u5916\u306E\u64CD\u4F5C\u306F\u6307\u5B9A\u3067\u304D\u307E\u305B\u3093\uFF09"));
 var CodexConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
   reasoningEffort: nullable(picklist(REASONING_EFFORTS))
@@ -870,7 +872,8 @@ var AgyConfigSchema = strictObject({
   model: nullable(NonEmptyStringSchema),
   effort: nullable(picklist(AGY_EFFORTS)),
   readPaths: array(AgyReadPathSchema),
-  linkPaths: array(AgyLinkPathSchema)
+  linkPaths: array(AgyLinkPathSchema),
+  allowRules: array(AgyAllowRuleSchema)
 });
 var ReviewersSchema = pipe(array(picklist(REVIEWER_IDS)), minLength(1, "\u30EC\u30D3\u30E5\u30A2\u30FC\u3092 1 \u3064\u4EE5\u4E0A\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044"), check((ids) => new Set(ids).size === ids.length, "\u540C\u3058\u30EC\u30D3\u30E5\u30A2\u30FC\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059"));
 var ReviewLoopConfigSchema = object({
@@ -889,7 +892,7 @@ var ReviewLoopConfigSchema = object({
 var DEFAULT_CONFIG2 = {
   reviewers: ["codex"],
   codex: { model: null, reasoningEffort: null },
-  agy: { model: null, effort: null, readPaths: [], linkPaths: [] },
+  agy: { model: null, effort: null, readPaths: [], linkPaths: [], allowRules: [] },
   maxRounds: 5,
   autoCommit: false,
   timeoutMinutes: 30,
@@ -999,6 +1002,7 @@ var describeConfig = (config) => [
   ...config.reviewers.includes("agy") && (config.agy.readPaths.length > 0 || config.agy.linkPaths.length > 0) ? [
     `- agy \u306E\u30B5\u30F3\u30C9\u30DC\u30C3\u30AF\u30B9\u306B\u898B\u305B\u308B\u5834\u6240: \u8AAD\u307F\u53D6\u308A ${config.agy.readPaths.join(", ") || "\u306A\u3057"} / \u30EA\u30F3\u30AF ${config.agy.linkPaths.join(", ") || "\u306A\u3057"}`
   ] : [],
+  ...config.reviewers.includes("agy") && config.agy.allowRules.length > 0 ? [`- agy \u306B\u6E21\u3059\u8A31\u53EF\u30EB\u30FC\u30EB: ${config.agy.allowRules.join(", ")}`] : [],
   `- \u8A2D\u5B9A: \u6700\u5927 ${config.maxRounds} \u30E9\u30A6\u30F3\u30C9 / autoCommit ${config.autoCommit} / \u6253\u3061\u5207\u308A ${config.timeoutMinutes} \u5206`,
   `- lint: ${config.lintCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"} / \u30C6\u30B9\u30C8: ${config.testCommand ?? "\u672A\u8A2D\u5B9A\uFF08\u898F\u7D04\u30D5\u30A1\u30A4\u30EB\u306B\u5F93\u3046\uFF09"}`,
   `- \u7BC4\u56F2\u5916\u306E\u8A18\u9332\u5148: ${config.outOfScopeFile}`
@@ -1312,6 +1316,20 @@ var parsePicklistFlag = (options, value, flag) => {
 };
 var parseReasoningEffort = (value, flag = "--effort") => parsePicklistFlag(REASONING_EFFORTS, value, flag);
 var parseAgyEffort = (value, flag = "--agy-effort") => parsePicklistFlag(AGY_EFFORTS, value, flag);
+var parseAgyAllowRules = (value, flag = "--agy-allow-rule") => {
+  if (value === undefined)
+    return;
+  const rules = value.split(",").map((item) => item.trim()).filter((item) => item !== "");
+  if (rules.length === 0)
+    throw new Error(`${flag} \u304C\u7A7A\u3067\u3059`);
+  for (const rule of rules) {
+    const parsed = safeParse(AgyAllowRuleSchema, rule);
+    if (!parsed.success) {
+      throw new Error(`${flag} \u306E ${rule} \u304C\u4E0D\u6B63\u3067\u3059: ${formatIssues(parsed.issues)}`);
+    }
+  }
+  return rules;
+};
 var parseReviewerList = (value, flag = "--reviewers") => {
   if (value === undefined)
     return;

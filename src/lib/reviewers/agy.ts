@@ -13,6 +13,12 @@
  * コピーの中に作らせる）。コピーが alternates で読む元の .git/objects も読み取り専用で見せる（`--settings` で `read_file(...)` の許可ルールを渡す。
  * 利用者自身の agy の許可ルールは引き継ぐ）。2026-12-03 実測で、これでこのリポジトリの `bun test` が agy の中で通った。
  *
+ * MCP のツールは、設定の agy.allowRules のルールを同じ `--settings` に足した回だけ使える。ヘッドレスの agy は確認を出せず、
+ * 許可の無い MCP のツールを呼ぶと自動で拒否して、その場で会話ごと打ち切る（終了コード 0・空の応答。2026-12-05 実測、agy 1.5.24）。
+ * 許可が無い限り再実行しても同じ所で止まるので、拒否された対象をツールのエラー文から拾って案内に出す。
+ * 利用者の設定の ask に重なるツールも、許可ルールを渡していても同じように打ち切られる（Deny > Ask > Allow）。deny に重なるツールは
+ * エラーになるだけで、会話は打ち切られずに続く（どちらも 2026-12-05 実測）。
+ *
  * 失敗の判定は終了コードだけに頼らない。操作が拒否されて途中で終わっても、終了コード 0・status SUCCESS で
  * 空の応答を返すことがあるので、`--output-format stream-json` の結果行を読み、構造化された最終応答
  * （`structured_output`）が無いか、拒否された操作があれば（途中で打ち切られた不完全なレビューかもしれない）失敗にする。agy には `--ephemeral` に当たるものが無く、
@@ -22,6 +28,7 @@ import { lstat, mkdir, readdir, realpath, stat, symlink } from 'node:fs/promises
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import * as v from 'valibot';
+import { PROJECT_CONFIG_PATH } from '../config';
 import { readTextIfExists, writeJson } from '../fs';
 import { withoutGitLocalEnv } from '../git';
 import { type ProcessResult, runProcess } from '../process';
@@ -83,12 +90,18 @@ export type AgyStream = {
 	result: AgyResult | null;
 	/** 実行したコマンド（ログ用） */
 	commands: string[];
+	/** 権限の確認で拒否された操作。ツールのエラー文から拾った、ルールの形（`mcp(supabase/execute_sql)`） */
+	deniedRules: string[];
 };
 
-/** `--output-format stream-json` の出力（1 行 1 イベントの NDJSON）から、結果と実行したコマンドを取り出す */
+/** 権限で拒否されたツールのエラー文（`permission check failed for mcp "supabase/execute_sql": user denied permission ...`） */
+const PERMISSION_DENIED_PATTERN = /permission check failed for (\w+) "([^"]+)"/;
+
+/** `--output-format stream-json` の出力（1 行 1 イベントの NDJSON）から、結果・実行したコマンド・拒否された操作を取り出す */
 export const parseAgyStream = (stdout: string): AgyStream => {
 	let result: AgyResult | null = null;
 	const commands: string[] = [];
+	const deniedRules = new Set<string>();
 	for (const line of stdout.split('\n')) {
 		if (line.trim() === '') continue;
 		let event: unknown;
@@ -105,28 +118,97 @@ export const parseAgyStream = (stdout: string): AgyStream => {
 			continue;
 		}
 		const step = record.step_update as
-			| { state?: unknown; tool_info?: { parameters?: { CommandLine?: unknown } } }
+			| {
+					state?: unknown;
+					tool_info?: {
+						parameters?: { CommandLine?: unknown };
+						error?: { message?: unknown };
+					};
+			  }
 			| undefined;
 		const command = step?.tool_info?.parameters?.CommandLine;
 		if (step?.state === 'DONE' && typeof command === 'string') {
 			commands.push(command);
 		}
+		const errorText = step?.tool_info?.error?.message;
+		if (step?.state === 'ERROR' && typeof errorText === 'string') {
+			const denied = PERMISSION_DENIED_PATTERN.exec(errorText);
+			if (denied !== null) deniedRules.add(`${denied[1]}(${denied[2]})`);
+		}
 	}
-	return { result, commands };
+	return { result, commands, deniedRules: [...deniedRules] };
 };
 
-/** 実行結果から、レビューの成否を決める */
+/** `mcp(...)` のルールの対象。`mcp(*)` はサーバーもツールも `*`。mcp のルールでなければ null */
+const parseMcpRule = (rule: string): { server: string; tool: string } | null => {
+	const target = /^mcp\((.*)\)$/s.exec(rule)?.[1];
+	if (target === undefined) return null;
+	if (target === '*') return { server: '*', tool: '*' };
+	const slash = target.indexOf('/');
+	return slash <= 0
+		? null
+		: { server: target.slice(0, slash), tool: target.slice(slash + 1) };
+};
+
+/**
+ * 2 つの mcp のルールが同じツールに当たりうるか（`*` はどれにも当たる）。拒否された対象が渡した許可ルールに入っているかと、
+ * 利用者の deny・ask が許可ルールに重なるかを見る
+ */
+export const mcpRulesOverlap = (a: string, b: string): boolean => {
+	const x = parseMcpRule(a);
+	const y = parseMcpRule(b);
+	if (x === null || y === null) return false;
+	if (x.server === '*' || y.server === '*') return true;
+	return (
+		x.server === y.server && (x.tool === '*' || y.tool === '*' || x.tool === y.tool)
+	);
+};
+
+/**
+ * 案内のコマンドの例（`--agy-allow-rule '...'`）に載せてよい対象。対象の名前は agy の出力から来るので、英数字と `_`・`-`・`.`
+ * （ツールは `/` も）だけのものに限る（引用符などシェルで意味を持つ文字を、そのままコマンドの例に入れない）
+ */
+const HINT_SAFE_MCP_RULE = /^mcp\([A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]+\)$/;
+
+/**
+ * MCP の拒否で打ち切られたときの案内。許可が無い限り再実行では直らないので、拒否された対象と足し方を出す。
+ * 設定は Run の開始時に保存されるので、進行中の Run には request-review の `--agy-allow-rule` で足す
+ */
+const describeMcpDenial = (
+	targets: readonly string[],
+	allowRules: readonly string[],
+): string => {
+	const missing = targets.filter(
+		(target) => !allowRules.some((rule) => mcpRulesOverlap(rule, target)),
+	);
+	if (targets.length > 0 && missing.length === 0) {
+		return `agy が MCP のツール（${targets.join('、')}）を呼ぼうとして拒否され、レビューが途中で打ち切られました。許可ルール（${allowRules.join(', ')}）は渡しています。利用者の agy の設定（~/.gemini/antigravity-cli/settings.json の permissions の ask や、toolPermission の strict）が許可より優先されていないか確かめ、依頼者に報告してください`;
+	}
+	const [what, rule] =
+		missing.length === 0
+			? [
+					'MCP のツール',
+					"'mcp(<サーバー>/<ツール>)'（対象はログの「permission check failed for mcp」の行で確かめる）",
+				]
+			: [`MCP のツール（${missing.join('、')}）`, `'${missing.join(',')}'`];
+	return `agy が、許可していない ${what}を呼ぼうとして、レビューが途中で打ち切られました。許可しない限り、再実行しても同じ所で止まります。依頼者に報告し、許可するかを決めてもらってください。許可するときは、request-review に --agy-allow-rule ${rule} を付けて再実行します（この Run の残りのラウンドにも効く。次の Run からも使うなら ${PROJECT_CONFIG_PATH} の agy.allowRules に足す）。許可せずに、このラウンドを残りのレビュアーだけで進めるなら --skip-reviewer agy を使います`;
+};
+
+/** 実行結果から、レビューの成否を決める。allowRules は、その回に渡した MCP の許可ルール（拒否されたときの案内に使う） */
 export const judgeAgyRun = (
 	run: ProcessResult,
 	timeoutMinutes: number,
+	allowRules: readonly string[] = [],
 ): Pick<ReviewerAttempt, 'notes' | 'outcome'> => {
-	const { result, commands } = parseAgyStream(run.stdout);
-	const denied = (result?.denied_actions ?? []).map(
+	const { result, commands, deniedRules } = parseAgyStream(run.stdout);
+	const deniedActions = result?.denied_actions ?? [];
+	const denied = deniedActions.map(
 		(item) => item.display_name ?? item.action ?? '不明',
 	);
 	const notes = [
 		`実行したコマンド: ${commands.length === 0 ? 'なし' : commands.join(' / ')}`,
 		...(denied.length === 0 ? [] : [`拒否された操作: ${denied.join('、')}`]),
+		...(deniedRules.length === 0 ? [] : [`拒否された対象: ${deniedRules.join('、')}`]),
 	];
 	const failed = (message: string) => ({
 		notes,
@@ -144,6 +226,14 @@ export const judgeAgyRun = (
 	if (result.status !== 'SUCCESS' || result.finished_reason !== undefined) {
 		return failed(
 			`agy が最後まで終わりませんでした（status ${result.status}${result.finished_reason === undefined ? '' : ` / ${result.finished_reason}`}${result.error ? `: ${result.error}` : ''}）`,
+		);
+	}
+	if (deniedActions.some((item) => item.action === 'mcp')) {
+		return failed(
+			describeMcpDenial(
+				deniedRules.filter((rule) => HINT_SAFE_MCP_RULE.test(rule)),
+				allowRules,
+			),
 		);
 	}
 	if (denied.length > 0) {
@@ -282,7 +372,7 @@ export const prepareSandboxAccess = async (input: {
 	return { rules: [...rules], notes };
 };
 
-/** 利用者の agy の設定ファイル（許可ルールを引き継ぐため） */
+/** 利用者の agy の設定ファイル（許可ルールを引き継ぐため。読むだけで、書き込まない） */
 const userAgySettingsPath = (home: string): string =>
 	join(home, '.gemini', 'antigravity-cli', 'settings.json');
 
@@ -291,12 +381,14 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * `--settings` に渡す設定。利用者の設定の `permissions`（deny や ask を含む）に、allow のルールを足したもの。
- * `--settings` が利用者の permissions を置き換えても、利用者の deny が外れないようにする
+ * `--settings` が利用者の permissions を置き換えても、利用者の deny が外れないようにする（Deny > Ask > Allow なので、利用者の deny・ask が勝つ）。
+ * 足すルールが無ければ null（`--settings` を付けず、利用者の設定のまま動かす）
  */
 export const buildAgySettings = (
 	userSettings: unknown,
 	rules: readonly string[],
-): { permissions: Record<string, unknown> } => {
+): { permissions: Record<string, unknown> } | null => {
+	if (rules.length === 0) return null;
 	const permissions =
 		isRecord(userSettings) && isRecord(userSettings.permissions)
 			? userSettings.permissions
@@ -305,7 +397,21 @@ export const buildAgySettings = (
 	return { permissions: { ...permissions, allow: [...allow, ...rules] } };
 };
 
-const readUserAgySettings = async (home: string): Promise<unknown> => {
+/** 利用者の設定の permissions.<list> のうち、文字列のルール */
+export const userPermissionRules = (
+	userSettings: unknown,
+	list: 'allow' | 'ask' | 'deny',
+): string[] => {
+	const rules =
+		isRecord(userSettings) && isRecord(userSettings.permissions)
+			? userSettings.permissions[list]
+			: undefined;
+	return Array.isArray(rules)
+		? rules.filter((rule): rule is string => typeof rule === 'string')
+		: [];
+};
+
+export const readUserAgySettings = async (home: string): Promise<unknown> => {
 	const text = await readTextIfExists(userAgySettingsPath(home)).catch(() => null);
 	if (text === null) return {};
 	try {
@@ -349,31 +455,35 @@ export const agyReviewer: Reviewer = {
 		}
 		try {
 			const home = homedir();
+			const { allowRules } = invocation.agy;
 			let access: SandboxAccess;
+			let settings: ReturnType<typeof buildAgySettings>;
 			try {
 				access = await prepareSandboxAccess({
 					copyDir: copy.dir,
 					repoRoot: invocation.repoRoot,
-					readPaths: invocation.sandbox.readPaths,
-					linkPaths: invocation.sandbox.linkPaths,
+					readPaths: invocation.agy.readPaths,
+					linkPaths: invocation.agy.linkPaths,
 					home,
 				});
-				if (access.rules.length > 0) {
-					await writeJson(
-						settingsPath,
-						buildAgySettings(await readUserAgySettings(home), access.rules),
-					);
-				}
+				settings = buildAgySettings(await readUserAgySettings(home), [
+					...access.rules,
+					...allowRules,
+				]);
+				if (settings !== null) await writeJson(settingsPath, settings);
 			} catch (error) {
 				return notStarted(
 					`agy のサンドボックスに見せる場所を用意できません: ${errorMessage(error)}`,
 				);
 			}
-			const args = argsFor(access.rules.length > 0);
+			const args = argsFor(settings !== null);
 			const accessNotes = [
 				...(access.rules.length === 0
 					? []
 					: [`サンドボックスに読み取り専用で見せる場所: ${access.rules.join(' ')}`]),
+				...(allowRules.length === 0
+					? []
+					: [`MCP の許可ルール（agy.allowRules）: ${allowRules.join(' ')}`]),
 				...access.notes,
 			];
 			let run: ProcessResult;
@@ -390,7 +500,7 @@ export const agyReviewer: Reviewer = {
 					accessNotes,
 				);
 			}
-			const judged = judgeAgyRun(run, invocation.timeoutMinutes);
+			const judged = judgeAgyRun(run, invocation.timeoutMinutes, allowRules);
 			return {
 				commandLine: `(cd ${copy.dir}) ${describe(args)}`,
 				process: run,

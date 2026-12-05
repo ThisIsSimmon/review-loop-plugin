@@ -14,6 +14,7 @@ import { isAbsolute, join } from 'node:path';
 import * as v from 'valibot';
 import {
 	AGY_EFFORTS,
+	AgyAllowRuleSchema,
 	type AgyEffort,
 	migrateStoredConfig,
 	REASONING_EFFORTS,
@@ -24,7 +25,7 @@ import {
 } from './config';
 import { isNotFoundError, readTextIfExists, writeJson, writeText } from './fs';
 import { findRepoRoot } from './git';
-import { parseJsonWith, scriptCommand } from './util';
+import { formatIssues, parseJsonWith, scriptCommand } from './util';
 
 /** 作業用ファイルの置き場所（リポジトリルートからの相対） */
 export const WORK_DIR_RELATIVE = '.tmp/review-loop';
@@ -310,6 +311,26 @@ export const parseAgyEffort = (
 	value: string | undefined,
 	flag = '--agy-effort',
 ): AgyEffort | undefined => parsePicklistFlag(AGY_EFFORTS, value, flag);
+
+/** `--agy-allow-rule 'mcp(supabase/execute_sql),mcp(fmp/*)'` の形。設定の agy.allowRules と同じ検証を通す */
+export const parseAgyAllowRules = (
+	value: string | undefined,
+	flag = '--agy-allow-rule',
+): string[] | undefined => {
+	if (value === undefined) return undefined;
+	const rules = value
+		.split(',')
+		.map((item) => item.trim())
+		.filter((item) => item !== '');
+	if (rules.length === 0) throw new Error(`${flag} が空です`);
+	for (const rule of rules) {
+		const parsed = v.safeParse(AgyAllowRuleSchema, rule);
+		if (!parsed.success) {
+			throw new Error(`${flag} の ${rule} が不正です: ${formatIssues(parsed.issues)}`);
+		}
+	}
+	return rules;
+};
 
 /** `--reviewers codex,agy` の形。重複と空は設定の検証で拒否する */
 export const parseReviewerList = (

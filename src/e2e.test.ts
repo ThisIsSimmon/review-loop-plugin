@@ -1,7 +1,9 @@
 /**
  * ビルド済みの dist/*.mjs を Bun で実行し、一時リポジトリで 1 往復を通す（`bun run build` の後に実行する）。
  * codex は PATH 上の偽物に置き換え、ラウンド 1 は所見 2 件、ラウンド 2 は所見 0 件を返させる。
- * agy も偽物に置き換え、Codex と agy の 2 人でのレビュー（1 人の失敗と、成功した側の使い回し）を通す。
+ * agy も偽物に置き換え、Codex と agy の 2 人でのレビュー（1 人の失敗と、成功した側の使い回し）と、
+ * agy に渡す MCP の許可ルール（設定のルールの受け渡しと、拒否で止まった Run への `--agy-allow-rule` での追加）を通す。
+ * 偽の agy は渡された設定を見るだけで、許可の効き目（本物の agy が MCP のツールを通すか）は確かめられない。
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
@@ -158,6 +160,157 @@ describe('dist の Codex と agy の 2 人でのレビュー（Bun で実行）'
 		const log = await readFile(join(repo, '.tmp', 'review-loop', runId, '1.agy.log'), 'utf8');
 		expect(log).toContain('実行したコマンド: git diff HEAD x');
 		expect(log).toContain('--model gemini-x');
+	}, 30_000);
+});
+
+// 2026-12-05 に agy 1.5.24 が返した、許可の無い MCP のツールを呼んだときのイベントの形
+const MCP_DENIED_STEP = JSON.stringify({
+	event: 'step_update',
+	step_update: {
+		state: 'ERROR',
+		step_type: 'tool',
+		tool_name: 'call_mcp_tool',
+		tool_info: {
+			name: 'call_mcp_tool',
+			parameters: { Arguments: { query: 'SELECT 1' }, ServerName: 'fake-db', ToolName: 'query' },
+			error: {
+				type: 'TOOL_ERROR',
+				message:
+					'permission check failed for mcp "fake-db/query": user denied permission for mcp(fake-db/query)\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.',
+			},
+		},
+	},
+});
+
+// --settings の次の引数が、その回だけの設定ファイル。渡された設定を記録し、mcp(fake-db/query) の許可が入っていれば所見 0 件、
+// 無ければ、許可の無い MCP のツールを呼んで打ち切られた形（終了コード 0・空の応答）を返す
+const FAKE_AGY_MCP = `#!/bin/sh
+settings=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--settings" ]; then settings="$arg"; fi
+  prev="$arg"
+done
+n=$(ls "$FAKE_AGY_DIR" | grep -c settings)
+if [ -n "$settings" ]; then
+  cp "$settings" "$FAKE_AGY_DIR/settings-$n.json"
+else
+  echo null > "$FAKE_AGY_DIR/settings-$n.json"
+fi
+if [ -n "$settings" ] && grep -q 'mcp(fake-db/query)' "$settings"; then
+  echo '{"event":"result","result":{"status":"SUCCESS","structured_output":{"verdict":"approve","summary":"DB で確かめた","findings":[],"tests_run":[],"unverified":[]}}}'
+  exit 0
+fi
+echo 'jetski: no output produced — a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied.' >&2
+cat <<'JSON'
+${MCP_DENIED_STEP}
+{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"mcp","display_name":"McpTool"}]}}
+JSON
+`;
+
+describe('dist の agy に渡す MCP の許可ルール（Bun で実行）', () => {
+	let base: string;
+	let repo: string;
+	let agyDir: string;
+	let env: NodeJS.ProcessEnv;
+
+	const bun = async (name: string, args: string[] = []) => {
+		const result = await runProcess('bun', [join(DIST, `${name}.mjs`), ...args], {
+			cwd: repo,
+			env,
+		});
+		return { ...result, output: `${result.stdout}${result.stderr}` };
+	};
+	const git = (args: string[]) => runProcess('git', args, { cwd: repo, env });
+	// 開発機の利用者の agy の設定（~/.gemini/antigravity-cli/settings.json）の allow も引き継がれるので、含むかどうかだけを見る
+	const passedAllowRules = async (call: number): Promise<string[]> =>
+		JSON.parse(await readFile(join(agyDir, `settings-${call}.json`), 'utf8')).permissions.allow;
+
+	beforeAll(async () => {
+		base = await mkdtemp(join(tmpdir(), 'review-loop-e2e-agy-mcp-'));
+		repo = join(base, 'repo');
+		const fakeBin = join(base, 'bin');
+		agyDir = join(base, 'agy-calls');
+		for (const dir of [repo, fakeBin, agyDir]) await mkdir(dir);
+		await writeFile(join(fakeBin, 'agy'), FAKE_AGY_MCP);
+		await chmod(join(fakeBin, 'agy'), 0o755);
+		env = {
+			...process.env,
+			...TEST_GIT_ENV,
+			PATH: `${fakeBin}:${process.env.PATH}`,
+			FAKE_AGY_DIR: agyDir,
+			CLAUDE_CODE_SESSION_ID: 'session-e2e-agy-mcp',
+		};
+		await git(['init', '-q', '-b', 'main']);
+		await mkdir(join(repo, '.claude'));
+		await writeFile(
+			join(repo, '.claude', 'review-loop.json'),
+			JSON.stringify({ reviewers: ['agy'], agy: { allowRules: ['mcp(supabase/*)'] } }),
+		);
+		await writeFile(join(repo, 'README.md'), '# report\n');
+		await git(['add', '-A']);
+		await git(['commit', '-q', '-m', 'init']);
+	});
+
+	afterAll(async () => {
+		await rm(base, { recursive: true, force: true });
+	});
+
+	test('設定のルールをその回の設定で渡し、MCP の拒否で止まった Run には --agy-allow-rule で足して続ける', async () => {
+		const started = await bun('start-run', ['--task', '集計を足す']);
+		expect(started.exitCode).toBe(0);
+		expect(started.output).toContain('- agy に渡す許可ルール: mcp(supabase/*)');
+		const runId = /Run (\d{4}-\d{2}-\d{2}\.\d{6})/.exec(started.output)?.[1];
+		if (!runId) throw new Error(started.output);
+		const runFile = (name: string) => join(repo, '.tmp', 'review-loop', runId, name);
+		const readState = async () => JSON.parse(await readFile(runFile('state.json'), 'utf8'));
+		await writeFile(join(repo, 'report.sql'), 'select count(*) from items;\n');
+		await writeFile(runFile('1.request.md'), '# レビュー依頼: 集計\n\nDB の実測と突き合わせてほしい。\n');
+
+		// 設定のルールは渡るが、許可していないツールを呼ばれて打ち切られる
+		const denied = await bun('request-review');
+		expect(denied.exitCode).toBe(1);
+		expect(denied.output).toContain('- agy に渡す許可ルール: mcp(supabase/*)');
+		expect(denied.output).toContain('許可していない MCP のツール（mcp(fake-db/query)）');
+		expect(denied.output).toContain('再実行しても同じ所で止まります');
+		expect(denied.output).toContain("--agy-allow-rule 'mcp(fake-db/query)'");
+		const firstRules = await passedAllowRules(0);
+		expect(firstRules).toContain('mcp(supabase/*)');
+		expect(firstRules).not.toContain('mcp(fake-db/query)');
+		expect(firstRules.some((rule) => rule.startsWith('read_file('))).toBe(true);
+		const deniedLog = await readFile(runFile('1.agy.log'), 'utf8');
+		expect(deniedLog).toContain('MCP の許可ルール（agy.allowRules）: mcp(supabase/*)\n');
+		expect(deniedLog).toContain('拒否された操作: McpTool');
+		expect(deniedLog).toContain('拒否された対象: mcp(fake-db/query)');
+		expect((await readState()).phase).toBe('review_failed');
+
+		// 設定に書けないルールは受け付けず、agy も起動しない
+		const invalid = await bun('request-review', ['--agy-allow-rule', 'command(*)']);
+		expect(invalid.exitCode).toBe(1);
+		expect(invalid.output).toContain('--agy-allow-rule の command(*) が不正です');
+		expect((await readState()).config.agy.allowRules).toEqual(['mcp(supabase/*)']);
+		expect(await readdir(agyDir)).toEqual(['settings-0.json']);
+
+		// 依頼者が許可したルールを Run に足すと通り、状態ファイルに残る（残りのラウンドにも効く）
+		const allowed = await bun('request-review', ['--agy-allow-rule', 'mcp(fake-db/query)']);
+		expect(allowed.exitCode).toBe(0);
+		expect(allowed.output).toContain(
+			'- agy に渡す許可ルール: mcp(supabase/*), mcp(fake-db/query)',
+		);
+		expect(allowed.output).toContain('DB で確かめた');
+		const secondRules = await passedAllowRules(1);
+		expect(secondRules).toContain('mcp(supabase/*)');
+		expect(secondRules).toContain('mcp(fake-db/query)');
+		const state = await readState();
+		expect(state.phase).toBe('triaging');
+		expect(state.config.agy.allowRules).toEqual(['mcp(supabase/*)', 'mcp(fake-db/query)']);
+		expect(await readFile(runFile('1.agy.log'), 'utf8')).toContain(
+			'MCP の許可ルール（agy.allowRules）: mcp(supabase/*) mcp(fake-db/query)\n',
+		);
+		// 設定ファイルは書き換えない（足したのはこの Run だけ）
+		expect(
+			JSON.parse(await readFile(join(repo, '.claude', 'review-loop.json'), 'utf8')).agy.allowRules,
+		).toEqual(['mcp(supabase/*)']);
 	}, 30_000);
 });
 

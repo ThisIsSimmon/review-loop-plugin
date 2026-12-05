@@ -75,6 +75,24 @@ const AgyLinkPathSchema = v.pipe(
 	),
 );
 
+/** `mcp(サーバー/ツール)` か `mcp(サーバー/*)`。名前に空白・括弧・`*`・カンマは使えない（カンマは `--agy-allow-rule` の区切り） */
+export const AGY_ALLOW_RULE_PATTERN = /^mcp\([^\s/()*,]+\/(?:\*|[^\s()*,]+)\)$/;
+
+/**
+ * agy へその回だけ渡す許可ルール。MCP のツール単位かサーバー単位だけを受け付ける。
+ * command・read_url・write_file などは受け付けない（command の許可はサンドボックスの外での実行にも効き、read_url は
+ * サンドボックスの通信の許可に入り、write_file はコピーの外へ書ける。どれも、使い捨てのコピーとサンドボックスで作った
+ * 読み取り専用の前提を破れる）。全サーバーを通す `mcp(*)` も受け付けない。
+ * agy は読めないルールを黙って無視するので、形はここで確かめる
+ */
+export const AgyAllowRuleSchema = v.pipe(
+	v.string(),
+	v.regex(
+		AGY_ALLOW_RULE_PATTERN,
+		'mcp(サーバー/ツール) か mcp(サーバー/*) の形にしてください（mcp(*) と、command・read_url など mcp 以外の操作は指定できません）',
+	),
+);
+
 export const CodexConfigSchema = v.strictObject({
 	/** Codex のモデル。null なら `~/.codex/config.toml` の既定 */
 	model: v.nullable(NonEmptyStringSchema),
@@ -99,6 +117,11 @@ export const AgyConfigSchema = v.strictObject({
 	 * これが無いとテストを流せない
 	 */
 	linkPaths: v.array(AgyLinkPathSchema),
+	/**
+	 * agy へその回だけ渡す MCP の許可ルール。ヘッドレスの agy は確認を出せず、許可の無い MCP のツールを呼ぶとそこでレビューを打ち切る。
+	 * 利用者自身の agy の設定には書き込まない
+	 */
+	allowRules: v.array(AgyAllowRuleSchema),
 });
 export type AgyConfig = v.InferOutput<typeof AgyConfigSchema>;
 
@@ -138,7 +161,7 @@ export type ReviewLoopConfig = v.InferOutput<typeof ReviewLoopConfigSchema>;
 export const DEFAULT_CONFIG: ReviewLoopConfig = {
 	reviewers: ['codex'],
 	codex: { model: null, reasoningEffort: null },
-	agy: { model: null, effort: null, readPaths: [], linkPaths: [] },
+	agy: { model: null, effort: null, readPaths: [], linkPaths: [], allowRules: [] },
 	maxRounds: 5,
 	autoCommit: false,
 	timeoutMinutes: 30,
@@ -242,7 +265,7 @@ export const migrateStoredConfig = (raw: unknown): unknown => {
 	if (!isRecord(raw)) return raw;
 	const record = raw;
 	if ('reviewers' in record || 'codex' in record) {
-		// readPaths・linkPaths が無かった頃（0.4.0）の Run
+		// readPaths・linkPaths が無かった頃（0.4.0）と、allowRules が無かった頃（0.5.1 まで）の Run
 		return isRecord(record.agy)
 			? { ...record, agy: { ...DEFAULT_CONFIG.agy, ...record.agy } }
 			: raw;
@@ -319,6 +342,9 @@ export const describeConfig = (config: ReviewLoopConfig): string[] => [
 		? [
 				`- agy のサンドボックスに見せる場所: 読み取り ${config.agy.readPaths.join(', ') || 'なし'} / リンク ${config.agy.linkPaths.join(', ') || 'なし'}`,
 			]
+		: []),
+	...(config.reviewers.includes('agy') && config.agy.allowRules.length > 0
+		? [`- agy に渡す許可ルール: ${config.agy.allowRules.join(', ')}`]
 		: []),
 	`- 設定: 最大 ${config.maxRounds} ラウンド / autoCommit ${config.autoCommit} / 打ち切り ${config.timeoutMinutes} 分`,
 	`- lint: ${config.lintCommand ?? '未設定（規約ファイルに従う）'} / テスト: ${config.testCommand ?? '未設定（規約ファイルに従う）'}`,

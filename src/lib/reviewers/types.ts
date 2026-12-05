@@ -23,8 +23,11 @@ export type ReviewerInvocation = {
 	model: string | null;
 	effort: string | null;
 	timeoutMinutes: number;
-	/** レビュー用のコピーで動くレビュアー（agy）のサンドボックスに見せる場所。設定の agy.readPaths・agy.linkPaths */
-	sandbox: Pick<AgyConfig, 'readPaths' | 'linkPaths'>;
+	/**
+	 * レビュー用のコピーで動くレビュアー（agy）に、その回だけ許可するもの。サンドボックスに見せる場所（設定の agy.readPaths・agy.linkPaths）と、
+	 * MCP の許可ルール（agy.allowRules）
+	 */
+	agy: Pick<AgyConfig, 'readPaths' | 'linkPaths' | 'allowRules'>;
 	/** 起動直後に pid を受け取る（状態ファイルに記録する） */
 	onSpawn: (pid: number) => Promise<void>;
 };

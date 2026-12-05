@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+	addAgyAllowRules,
 	checkReviewRequest,
 	isReusableRun,
 	isStaleReviewing,
@@ -179,6 +180,35 @@ describe('resolveRoundReviewers', () => {
 		);
 		expect(() => resolveRoundReviewers(['codex', 'agy'], ['codex', 'agy'])).toThrow(
 			'全員外すことはできません',
+		);
+	});
+});
+
+describe('addAgyAllowRules', () => {
+	const withAgy = (allowRules: string[]) =>
+		makeState({
+			config: {
+				...makeState().config,
+				reviewers: ['codex', 'agy'],
+				agy: { ...makeState().config.agy, readPaths: ['~/.local/bin'], allowRules },
+			},
+		});
+
+	test('その Run の agy.allowRules に足し、重複は足さない。指定が無ければ state をそのまま返す', () => {
+		const state = withAgy(['mcp(supabase/*)']);
+		expect(addAgyAllowRules(state, undefined)).toBe(state);
+		const added = addAgyAllowRules(state, ['mcp(fmp/quote)', 'mcp(supabase/*)']);
+		expect(added.config.agy).toEqual({
+			...state.config.agy,
+			allowRules: ['mcp(supabase/*)', 'mcp(fmp/quote)'],
+		});
+		// 元の state は書き換えない
+		expect(state.config.agy.allowRules).toEqual(['mcp(supabase/*)']);
+	});
+
+	test('agy がレビュアーでない Run では拒否する', () => {
+		expect(() => addAgyAllowRules(makeState(), ['mcp(fmp/quote)'])).toThrow(
+			'--agy-allow-rule は agy がレビュアーの Run でだけ使えます（この Run のレビュアー: codex）',
 		);
 	});
 });

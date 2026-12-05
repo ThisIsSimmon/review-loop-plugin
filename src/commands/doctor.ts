@@ -21,7 +21,12 @@ import {
 import { readTextIfExists } from '../lib/fs';
 import { createGitRunner, findRepoRoot } from '../lib/git';
 import { runProcess } from '../lib/process';
-import { expandHome } from '../lib/reviewers/agy';
+import {
+	expandHome,
+	mcpRulesOverlap,
+	readUserAgySettings,
+	userPermissionRules,
+} from '../lib/reviewers/agy';
 import {
 	findActiveRuns,
 	listRunStates,
@@ -271,6 +276,43 @@ export const checkAgyAccess = async (
 			};
 };
 
+/**
+ * agy.allowRules が、利用者自身の agy の設定の deny・ask に負けていないか。agy は Deny > Ask > Allow の順で決める。
+ * ask に重なるツールは、ヘッドレスでは確認を出せずに拒否され、レビューが打ち切られる。deny に重なるツールは使えないが、
+ * レビューは続く（2026-12-05 実測、agy 1.5.24）
+ */
+export const checkAgyAllowRules = async (
+	config: Pick<ReviewLoopConfig, 'agy'>,
+	home: string = homedir(),
+): Promise<CheckResult> => {
+	const label = 'agy に渡す許可ルール';
+	const { allowRules } = config.agy;
+	const settings = await readUserAgySettings(home);
+	const effects = {
+		deny: 'そのツールは使えないまま、レビューは続く',
+		ask: '呼ぶと確認を出せずに拒否され、レビューが打ち切られる',
+	};
+	const overridden = (['deny', 'ask'] as const).flatMap((list) =>
+		userPermissionRules(settings, list).flatMap((userRule) =>
+			allowRules
+				.filter((rule) => mcpRulesOverlap(userRule, rule))
+				.map(
+					(rule) =>
+						`${rule}: 利用者の ${list} の ${userRule} が優先される（${effects[list]}）`,
+				),
+		),
+	);
+	const summary = allowRules.join(', ');
+	return overridden.length === 0
+		? { label, status: 'ok', detail: summary }
+		: {
+				label,
+				status: 'warn',
+				detail: [summary, '利用者の agy の設定に負けるルール:', ...overridden].join('\n'),
+				hint: '~/.gemini/antigravity-cli/settings.json の permissions の deny・ask を見直すか、そのツールを使わない前提でレビューを頼む（agy は deny・ask を許可より優先する）',
+			};
+};
+
 const REVIEWER_CHECKS: Record<ReviewerId, (cwd: string) => Promise<CheckResult[]>> = {
 	codex: checkCodex,
 	agy: checkAgy,
@@ -476,6 +518,9 @@ export const main = async (args: readonly string[]): Promise<void> => {
 		results.push(result, await checkAllowRule(root));
 		if (config?.reviewers.includes('agy')) {
 			results.push(await checkAgyAccess(root, config));
+			if (config.agy.allowRules.length > 0) {
+				results.push(await checkAgyAllowRules(config));
+			}
 		}
 		if (config !== null) {
 			const run = switches.has('--run-commands');
